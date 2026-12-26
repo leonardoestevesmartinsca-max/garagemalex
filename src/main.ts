@@ -8,7 +8,8 @@ import { esc as e, money, today, due, isOpen, purchaseValue } from "./domain";
 type Row = db.Row;
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!;
-let cache: Record<string, Row[]> = {},
+let registering = false,
+  cache: Record<string, Row[]> = {},
   page = "dashboard",
   active = false,
   asset = "",
@@ -56,6 +57,8 @@ const err = (x: unknown) => {
     return "E-mail ou senha inválidos. Confira os dados ou use Recuperar senha.";
   if (code === "auth/email-already-in-use")
     return "Este e-mail já possui uma conta. Entre com sua senha ou use Recuperar senha.";
+  if (code === "auth/weak-password")
+    return "A senha deve ter pelo menos 8 caracteres.";
   if (code === "auth/operation-not-allowed")
     return "Este método de entrada ainda não está habilitado no Firebase Authentication.";
   if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment")
@@ -85,11 +88,15 @@ function gate(state: string) {
     '<div class="login"><div class="poster">' +
     brand +
     '<div><small>Gestão de garagem</small><h1>Frota e<br>manutenção.</h1></div><small>Central de operações</small></div><div class="loginbox"><span class="eyebrow">Acesso da equipe</span><h1>' +
-    (state === "pending" ? "Conta aguardando liberação" : state === "access-error" ? "Não foi possível verificar o acesso" : "Acesso da equipe") +
+    (state === "pending" ? "Conta aguardando liberação" : state === "access-error" ? "Não foi possível verificar o acesso" : registering ? "Criar conta" : "Entrar no Pátio") +
     "</h1>" +
     (state === "pending" || state === "access-error"
       ? '<p>' + (state === "pending" ? 'Sua conta foi autenticada. Peça ao administrador para liberar seu acesso à garagem usando o identificador abaixo.' : 'Confira sua conexão e as regras publicadas no Firestore. Se o problema continuar, peça ajuda ao administrador.') + '</p><p>Identificador da conta (UID)<br><code>' + e(db.auth?.currentUser?.uid || "indisponível") + '</code></p><button id="exit">Sair</button>'
-      : '<p>Entre com a conta Google autorizada para sua equipe.</p><button class="google-login" id="googleLogin" type="button" ' + (db.ready ? "" : "disabled") + '>Continuar com Google</button>') +
+      : '<form class="stack" id="login"><label>E-mail<input name="email" type="email" autocomplete="email" required></label><label>Senha<input name="password" type="password" ' + (registering ? 'minlength="8" ' : '') + 'autocomplete="' + (registering ? 'new-password' : 'current-password') + '" required></label>' +
+        (registering ? '<label>Confirmar senha<input name="confirmPassword" type="password" minlength="8" autocomplete="new-password" required></label>' : '') +
+        '<button ' + (db.ready ? "" : "disabled") + '>' + (registering ? "Criar conta" : "Entrar") + '</button>' +
+        (registering ? '' : '<button class="link" id="reset" type="button">Recuperar senha</button>') +
+        '<button class="link" id="toggleRegister" type="button">' + (registering ? "Já tenho conta. Entrar" : "Criar conta") + '</button></form>') +
     '<div id="notice" role="status">' +
     (!db.ready
       ? "Configure o projeto Firebase conforme o README para habilitar o acesso."
@@ -99,15 +106,38 @@ function gate(state: string) {
     $("#exit").onclick = () => db.logout();
     return;
   }
-  $("#googleLogin").onclick = async () => {
-    const button = $("#googleLogin") as HTMLButtonElement;
-    button.disabled = true;
+  const f = $("#login") as HTMLFormElement;
+  $("#toggleRegister").onclick = () => { registering = !registering; gate("login"); };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const email = (f.elements.namedItem("email") as HTMLInputElement).value.trim();
+    const password = (f.elements.namedItem("password") as HTMLInputElement).value;
     try {
-      await db.googleLogin();
+      if (registering) {
+        const confirmation = (f.elements.namedItem("confirmPassword") as HTMLInputElement).value;
+        if (password !== confirmation) {
+          $("#notice").textContent = "As senhas não coincidem.";
+          return;
+        }
+        await db.register(email, password);
+      } else {
+        await db.login(email, password);
+      }
     } catch (x) {
       $("#notice").textContent = err(x);
-    } finally {
-      button.disabled = false;
+    }
+  };
+  if (!registering) $("#reset").onclick = async () => {
+    const email = (f.elements.namedItem("email") as HTMLInputElement).value.trim();
+    if (!email) {
+      $("#notice").textContent = "Informe seu e-mail para receber o link de recuperação.";
+      return;
+    }
+    try {
+      await db.reset(email);
+      $("#notice").textContent = "Confira as instruções de recuperação no seu e-mail.";
+    } catch (x) {
+      $("#notice").textContent = err(x);
     }
   };
 }
