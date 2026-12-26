@@ -51,6 +51,10 @@ const err = (x: unknown) => {
   const code = (x as { code?: string }).code || "";
   if (code.includes("permission-denied"))
     return "Seu perfil não tem permissão para esta operação. Confira o vínculo e as regras publicadas.";
+  if (code === "auth/unauthorized-domain")
+    return "Este domínio não está autorizado no Firebase Authentication. Adicione o domínio do aplicativo em Authentication → Settings → Authorized domains.";
+  if (code === "auth/popup-closed-by-user")
+    return "A janela do Google foi fechada antes da conclusão do acesso.";
   if (code.startsWith("auth/"))
     return "Não foi possível autenticar. Confira o e-mail, a senha e o método de acesso habilitado.";
   return x instanceof Error
@@ -79,7 +83,8 @@ function gate(state: string) {
         (registering ? '<label>Confirmar senha<input name="confirmPassword" type="password" minlength="8" autocomplete="new-password" required></label>' : '') +
         '<button ' + (db.ready ? "" : "disabled") + '>' + (registering ? "Criar conta" : "Entrar") + '</button>' +
         (registering ? '' : '<button class="link" id="reset" type="button">Recuperar senha</button>') +
-        '<button class="link" id="toggleRegister" type="button">' + (registering ? "Já tenho conta. Entrar" : "Criar conta") + '</button></form>') +
+        '<button class="link" id="toggleRegister" type="button">' + (registering ? "Já tenho conta. Entrar" : "Criar conta") + '</button></form>' +
+        (!registering ? '<div class="google-separator">ou</div><button class="google-login" id="googleLogin" type="button">Continuar com Google</button>' : '')) +
     '<div id="notice" role="status">' +
     (!db.ready
       ? "Configure o projeto Firebase conforme o README para habilitar o acesso."
@@ -91,6 +96,21 @@ function gate(state: string) {
   }
   const f = $("#login") as HTMLFormElement;
   $("#toggleRegister").onclick = () => { registering = !registering; gate("login"); };
+  if (!registering) $("#googleLogin").onclick = async () => {
+    const button = $("#googleLogin") as HTMLButtonElement;
+    button.disabled = true;
+    try {
+      await db.googleLogin();
+    } catch (x) {
+      const code = (x as { code?: string }).code || "";
+      if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
+        try { await db.googleRedirect(); return; } catch (redirectError) { x = redirectError; }
+      }
+      $("#notice").textContent = err(x);
+    } finally {
+      button.disabled = false;
+    }
+  };
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     try {

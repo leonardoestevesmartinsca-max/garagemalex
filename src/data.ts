@@ -6,6 +6,10 @@ import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   sendPasswordResetEmail,
   signOut,
 } from "firebase/auth";
@@ -60,6 +64,9 @@ if (
   connectFirestoreEmulator(db, "127.0.0.1", 8180);
 }
 export const org = settings.VITE_ORG_ID;
+export const googleLogin = () => signInWithPopup(auth!, new GoogleAuthProvider());
+export const googleRedirect = () => signInWithRedirect(auth!, new GoogleAuthProvider());
+export const completeGoogleRedirect = () => getRedirectResult(auth!);
 export const login = (email: string, password: string) =>
   signInWithEmailAndPassword(auth!, email, password);
 export const register = (email: string, password: string) =>

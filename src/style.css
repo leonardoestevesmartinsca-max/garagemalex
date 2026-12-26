@@ -338,3 +338,9 @@ select:focus-visible {
   outline: 3px solid #588732;
   outline-offset: 2px;
 }
+
+.google-separator{display:flex;align-items:center;gap:12px;color:#63736a;font-size:13px;margin:4px 0}
+.google-separator:before,.google-separator:after{content:"";height:1px;background:#d9dfd6;flex:1}
+button.google-login{width:100%;background:#fff;color:#24352d;border:1px solid #b8c3bc;display:flex;justify-content:center;align-items:center;gap:10px}
+button.google-login:before{content:"G";font-weight:800;font-size:18px;color:#4285f4}
+button.google-login:hover{background:#f7f8f5}
