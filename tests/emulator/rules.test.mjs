@@ -231,6 +231,11 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
         (await getDocFromServer(f(admin, "members", "adm"))).get("active"),
         true,
       );
+      assert.equal((await getDocFromServer(f(outsider, "members", "externo"))).exists(), false);
+      assert.equal((await getDocFromServer(f(inactive, "members", "off"))).get("active"), false);
+      await denied(getDocFromServer(f(outsider, "members", "adm")));
+      await denied(getDocFromServer(f(guest, "members", "adm")));
+      await denied(getDocsFromServer(collection(inactive, "organizations", org, "members")));
       for (const db of [outsider, guest, inactive]) {
         await denied(
           getDocsFromServer(collection(db, "organizations", org, "assets")),

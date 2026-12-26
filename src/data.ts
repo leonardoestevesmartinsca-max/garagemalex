@@ -8,8 +8,6 @@ import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
   signInWithPopup,
-  signInWithRedirect,
-  getRedirectResult,
   sendPasswordResetEmail,
   signOut,
 } from "firebase/auth";
@@ -65,8 +63,6 @@ if (
 }
 export const org = settings.VITE_ORG_ID;
 export const googleLogin = () => signInWithPopup(auth!, new GoogleAuthProvider());
-export const googleRedirect = () => signInWithRedirect(auth!, new GoogleAuthProvider());
-export const completeGoogleRedirect = () => getRedirectResult(auth!);
 export const login = (email: string, password: string) =>
   signInWithEmailAndPassword(auth!, email, password);
 export const register = (email: string, password: string) =>
@@ -95,9 +91,9 @@ export function observe(callback: (state: string) => void) {
       if (member?.active) {
         role = member.role;
         callback("ok");
-      } else callback("denied");
+      } else callback("pending");
     } catch {
-      callback("denied");
+      callback("access-error");
     }
   });
 }

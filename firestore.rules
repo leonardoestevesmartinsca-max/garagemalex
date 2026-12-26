@@ -47,7 +47,7 @@ service cloud.firestore {
       }
       function optionalDate(v) { return v == '' || date(v); }
       match /members/{uid} {
-        allow get: if member() && (request.auth.uid == uid || role() == 'admin');
+        allow get: if (request.auth != null && request.auth.uid == uid) || allowed(['admin']);
         allow list: if allowed(['admin']);
       }
       match /assets/{id} {

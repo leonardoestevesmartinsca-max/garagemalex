@@ -53,6 +53,18 @@ const err = (x: unknown) => {
     return "Seu perfil não tem permissão para esta operação. Confira o vínculo e as regras publicadas.";
   if (code === "auth/unauthorized-domain")
     return "Este domínio não está autorizado no Firebase Authentication. Adicione o domínio do aplicativo em Authentication → Settings → Authorized domains.";
+  if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found")
+    return "E-mail ou senha inválidos. Confira os dados ou use Recuperar senha.";
+  if (code === "auth/email-already-in-use")
+    return "Este e-mail já possui uma conta. Entre com sua senha ou use Recuperar senha.";
+  if (code === "auth/operation-not-allowed")
+    return "Este método de entrada ainda não está habilitado no Firebase Authentication.";
+  if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment")
+    return "O navegador bloqueou a janela de acesso. Permita pop-ups para este site e tente novamente.";
+  if (code === "auth/network-request-failed")
+    return "Não foi possível conectar ao Firebase. Verifique a conexão e tente novamente.";
+  if (code === "auth/too-many-requests")
+    return "Muitas tentativas de acesso. Aguarde e tente novamente.";
   if (code === "auth/popup-closed-by-user")
     return "A janela do Google foi fechada antes da conclusão do acesso.";
   if (code.startsWith("auth/"))
@@ -74,11 +86,11 @@ function gate(state: string) {
     '<div class="login"><div class="poster">' +
     brand +
     '<div><small>Gestão de garagem</small><h1>Frota e<br>manutenção.</h1></div><small>Central de operações</small></div><div class="loginbox"><span class="eyebrow">Acesso da equipe</span><h1>' +
-    (state === "denied" ? "Acesso indisponível" : registering ? "Criar conta" : "Entrar no Pátio") +
+    (state === "pending" ? "Conta aguardando liberação" : state === "access-error" ? "Não foi possível verificar o acesso" : registering ? "Criar conta" : "Entrar no Pátio") +
     "</h1>" +
-    (state === "denied"
-      ? '<p>Se acabou de criar sua conta, peça ao administrador para ativar seu vínculo com a empresa. O acesso aos dados só é liberado após essa aprovação.</p><button id="exit">Sair</button>'
-      : '<form class="stack" id="login"><label>E-mail corporativo<input name="email" type="email" autocomplete="username" required></label><label>Senha<input name="password" type="password" minlength="8" autocomplete="' +
+    (state === "pending" || state === "access-error"
+      ? '<p>' + (state === "pending" ? 'Sua conta foi autenticada. Peça ao administrador para liberar seu acesso à garagem usando o identificador abaixo.' : 'Confira sua conexão e as regras publicadas no Firestore. Se o problema continuar, peça ajuda ao administrador.') + '</p><p>Identificador da conta (UID)<br><code>' + e(db.auth?.currentUser?.uid || "indisponível") + '</code></p><button id="exit">Sair</button>'
+      : '<form class="stack" id="login"><label>E-mail corporativo<input name="email" type="email" autocomplete="username" required></label><label>Senha<input name="password" type="password" ' + (registering ? 'minlength="8" ' : '') + 'autocomplete="' +
         (registering ? "new-password" : "current-password") + '" required></label>' +
         (registering ? '<label>Confirmar senha<input name="confirmPassword" type="password" minlength="8" autocomplete="new-password" required></label>' : '') +
         '<button ' + (db.ready ? "" : "disabled") + '>' + (registering ? "Criar conta" : "Entrar") + '</button>' +
@@ -90,7 +102,7 @@ function gate(state: string) {
       ? "Configure o projeto Firebase conforme o README para habilitar o acesso."
       : "") +
     "</div></div></div>";
-  if (state === "denied") {
+  if (state === "pending" || state === "access-error") {
     $("#exit").onclick = () => db.logout();
     return;
   }
@@ -102,10 +114,6 @@ function gate(state: string) {
     try {
       await db.googleLogin();
     } catch (x) {
-      const code = (x as { code?: string }).code || "";
-      if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
-        try { await db.googleRedirect(); return; } catch (redirectError) { x = redirectError; }
-      }
       $("#notice").textContent = err(x);
     } finally {
       button.disabled = false;
@@ -121,8 +129,6 @@ function gate(state: string) {
         }
         await db.register(f.email.value, f.password.value);
         registering = false;
-        await db.logout();
-        gate("denied");
       } else {
         await db.login(f.email.value, f.password.value);
       }
