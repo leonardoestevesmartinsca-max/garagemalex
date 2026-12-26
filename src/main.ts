@@ -88,10 +88,12 @@ function gate(state: string) {
     '<div class="login"><div class="poster">' +
     brand +
     '<div><small>Gestão de garagem</small><h1>Frota e<br>manutenção.</h1></div><small>Central de operações</small></div><div class="loginbox"><span class="eyebrow">Acesso da equipe</span><h1>' +
-    (state === "pending" ? "Conta aguardando liberação" : state === "access-error" ? "Não foi possível verificar o acesso" : registering ? "Criar conta" : "Entrar no Pátio") +
+    (state === "pending" ? "Acesso ainda não liberado" : state === "verify-email" ? "Confirme seu e-mail" : state === "access-error" ? "Não foi possível verificar o acesso" : registering ? "Criar conta" : "Entrar no Pátio") +
     "</h1>" +
-    (state === "pending" || state === "access-error"
-      ? '<p>' + (state === "pending" ? 'Sua conta foi autenticada. Peça ao administrador para liberar seu acesso à garagem usando o identificador abaixo.' : 'Confira sua conexão e as regras publicadas no Firestore. Se o problema continuar, peça ajuda ao administrador.') + '</p><p>Identificador da conta (UID)<br><code>' + e(db.auth?.currentUser?.uid || "indisponível") + '</code></p><button id="exit">Sair</button>'
+    (state === "pending" || state === "verify-email" || state === "access-error"
+      ? '<p>' + (state === "pending" ? 'Este e-mail ainda não tem um convite ativo para a garagem. Peça ao administrador para autorizar seu e-mail e seu perfil.' : state === "verify-email" ? 'Enviamos um link de confirmação para seu e-mail. Confirme a mensagem e depois volte aqui para continuar.' : 'Confira sua conexão e as regras publicadas no Firestore. Se o problema continuar, peça ajuda ao administrador.') + '</p>' +
+        (state === "verify-email" ? '<button id="checkEmail">Já confirmei meu e-mail</button><button class="link" id="resendEmail" type="button">Reenviar confirmação</button>' : '') +
+        '<button id="exit" class="link">Sair</button>'
       : '<form class="stack" id="login"><label>E-mail<input name="email" type="email" autocomplete="email" required></label><label>Senha<input name="password" type="password" ' + (registering ? 'minlength="8" ' : '') + 'autocomplete="' + (registering ? 'new-password' : 'current-password') + '" required></label>' +
         (registering ? '<label>Confirmar senha<input name="confirmPassword" type="password" minlength="8" autocomplete="new-password" required></label>' : '') +
         '<button ' + (db.ready ? "" : "disabled") + '>' + (registering ? "Criar conta" : "Entrar") + '</button>' +
@@ -102,8 +104,26 @@ function gate(state: string) {
       ? "Configure o projeto Firebase conforme o README para habilitar o acesso."
       : "") +
     "</div></div></div>";
-  if (state === "pending" || state === "access-error") {
+  if (state === "pending" || state === "verify-email" || state === "access-error") {
     $("#exit").onclick = () => db.logout();
+    if (state === "verify-email") {
+      $("#resendEmail").onclick = async () => {
+        try {
+          await db.resendVerification();
+          $("#notice").textContent = "Novo link de confirmação enviado.";
+        } catch (x) {
+          $("#notice").textContent = err(x);
+        }
+      };
+      $("#checkEmail").onclick = async () => {
+        try {
+          if (await db.refreshVerifiedEmail()) location.reload();
+          else $("#notice").textContent = "Ainda não encontramos a confirmação. Abra o link recebido por e-mail e tente novamente.";
+        } catch (x) {
+          $("#notice").textContent = err(x);
+        }
+      };
+    }
     return;
   }
   const f = $("#login") as HTMLFormElement;
@@ -158,6 +178,7 @@ const collections = [
   "settings",
   "warrantyClaims",
   "refunds",
+  "invites",
 ];
 const deps: Record<string, string[]> = {
   assets: [
@@ -203,7 +224,7 @@ const deps: Record<string, string[]> = {
     "settings",
   ],
   payments: ["payments", "orders", "purchases", "refunds"],
-  settings: ["settings"],
+  settings: ["settings","invites"],
 };
 async function load() {
   if (!active) return;
@@ -245,7 +266,7 @@ async function load() {
   };
   $("#exit").onclick = () => db.logout();
   try {
-    const keys = (deps[page] || collections).filter(allowed);
+    const keys = (deps[page] || collections).filter(allowed).filter((key) => key !== "invites" || db.role === "admin");
     const summary = ["dashboard", "reports"].includes(page),
       end = sessionStorage.end || today(),
       start = sessionStorage.start || end.slice(0, 7) + "-01";
@@ -492,6 +513,15 @@ function action(act: string, id: string) {
         })
         .catch((x) => alert(err(x)));
     } else inspect(id);
+    return;
+  }
+  if (act === "toggleInvite") {
+    const invite = item("invites", id);
+    if (!invite) return;
+    const next = !invite.active;
+    if (confirm((next ? "Reativar convite para " : "Revogar convite de ") + invite.email + "?")) {
+      db.edit("invites", id, { active: next }).then(load).catch((x) => alert(err(x)));
+    }
     return;
   }
   if (act === "detail") {
@@ -1432,7 +1462,7 @@ function render() {
           e(db.org) +
           "</b> · Perfil <b>" +
           e(db.role) +
-          "</b></p><p>O administrador provisiona usuários e perfis pelo console Firebase.</p>",
+          "</b></p><p>Depois do primeiro administrador, a equipe recebe acesso por convite de e-mail. O app cria o vínculo automaticamente após a pessoa confirmar o e-mail.</p>",
       ) +
       (db.role === "admin"
         ? panel(
@@ -1442,6 +1472,22 @@ function render() {
         : "");
     if (db.role === "admin") {
       main.insertAdjacentHTML(
+        "beforeend",
+        panel(
+          "Acesso por e-mail",
+          '<p>Convide pelo e-mail. A pessoa precisa confirmar esse endereço antes do primeiro acesso.</p><button id="invitePerson">Autorizar e-mail</button>' +
+            table(["E-mail","Perfil","Situação","Ação"], rows("invites").map((invite) => [
+              e(invite.email), e(display(invite.role)), invite.active ? "Ativo" : "Revogado",
+              button("toggleInvite", invite.id, invite.active ? "Revogar" : "Reativar")
+            ]))
+        )
+      );
+      $("#invitePerson").onclick = () => modal(
+        "Autorizar acesso por e-mail",
+        forms.invites,
+        (v) => db.create("invites", { email: v.email.toLowerCase(), role: v.role, active: true })
+      );
+      if (!document.querySelector("#alerts")) main.insertAdjacentHTML(
         "beforeend",
         panel(
           "Janelas de alerta",

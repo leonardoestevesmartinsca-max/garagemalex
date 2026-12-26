@@ -30,7 +30,7 @@ const apps = [];
 after(async () => {
   await Promise.all(apps.map(deleteApp));
 });
-function client(uid) {
+function client(uid, verified = true) {
   const app = initializeApp(
     { projectId, apiKey: "demo", appId: "demo" },
     randomUUID(),
@@ -43,7 +43,7 @@ function client(uid) {
     Number(port),
     uid
       ? {
-          mockUserToken: { sub: uid, email: uid + "@teste.local" },
+          mockUserToken: { sub: uid, email: uid + "@teste.local", email_verified: verified },
         }
       : {},
   );
@@ -252,6 +252,27 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
       );
     },
   );
+  await t.test("Convite exige e-mail verificado, destinatário e papel exatos", async () => {
+    const uid = "convidado", email = uid + "@teste.local";
+    const user = client(uid), profile = f(user, "members", uid);
+    const invite = f(admin, "invites", email);
+    const data = {email, role:"gerente", active:true, ...create(uid)};
+    await denied(setDoc(profile, data));
+    await denied(setDoc(f(user, "invites", email), data));
+    await setDoc(invite, {...data, active:false, ...create("adm")});
+    await denied(setDoc(profile, data));
+    await updateDoc(invite, {active:true, ...update("adm")});
+    assert.equal((await getDocFromServer(f(user, "invites", email))).get("role"), "gerente");
+    await denied(getDocFromServer(f(user, "invites", "outro@teste.local")));
+    await denied(getDocFromServer(f(client(uid, false), "invites", email)));
+    await denied(getDocsFromServer(collection(user, "organizations", org, "invites")));
+    await denied(setDoc(f(client(uid, false), "members", uid), data));
+    await denied(setDoc(f(outsider, "members", "externo"), {...data,...create("externo")}));
+    await denied(setDoc(profile, {...data,role:"admin"}));
+    await setDoc(profile,data);
+    assert.equal((await getDocFromServer(profile)).get("role"),"gerente");
+    await denied(updateDoc(profile,{role:"admin",...update(uid)}));
+  });
   await t.test(
     "Cadastros usam tipos, chaves imutáveis e valores monetários inteiros",
     async () => {

@@ -1,5 +1,6 @@
 export type Field = [string, string, string, string?];
 export const forms: Record<string, Field[]> = {
+  invites: [["email","E-mail autorizado","email"],["role","Perfil","select","gerente|comprador|mecanico|financeiro"]],
   assets: [
     ["plate", "Placa", "plate"],
     ["fleet", "Número de frota", "text"],
@@ -114,6 +115,7 @@ export const routes: Record<string, string> = {
   settings: "configuracoes",
 };
 export const writeRoles: Record<string, string[]> = {
+  invites: ["admin"],
   assets: ["gerente"],
   parts: ["comprador"],
   suppliers: ["comprador"],

@@ -6,8 +6,11 @@ import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendEmailVerification,
+  reload,
   sendPasswordResetEmail,
   signOut,
+  type User,
 } from "firebase/auth";
 import {
   connectFirestoreEmulator,
@@ -62,9 +65,36 @@ if (
 export const org = settings.VITE_ORG_ID;
 export const login = (email: string, password: string) =>
   signInWithEmailAndPassword(auth!, email, password);
-export const register = (email: string, password: string) =>
-  createUserWithEmailAndPassword(auth!, email, password);
+export async function register(email: string, password: string) {
+  const result = await createUserWithEmailAndPassword(auth!, email, password);
+  await sendEmailVerification(result.user);
+  return result;
+}
+export async function refreshVerifiedEmail() {
+  if (!auth?.currentUser) return false;
+  await reload(auth.currentUser);
+  return auth.currentUser.emailVerified;
+}
+async function provisionMemberFromInvite(user: User) {
+  if (!db || !user.email || !user.emailVerified) return false;
+  const memberRef = ref("members", user.uid);
+  const inviteRef = ref("invites", user.email.toLowerCase());
+  return runTransaction(db, async (tx) => {
+    const currentMember = await tx.get(memberRef);
+    if (currentMember.exists()) return currentMember.data().active === true;
+    const invite = (await tx.get(inviteRef)).data();
+    if (!invite || invite.active !== true || invite.email !== user.email!.toLowerCase()) return false;
+    tx.set(memberRef, {
+      email: user.email!.toLowerCase(),
+      role: invite.role,
+      active: true,
+      ...created(),
+    });
+    return true;
+  });
+}
 export const reset = (email: string) => sendPasswordResetEmail(auth!, email);
+export const resendVerification = () => auth?.currentUser ? sendEmailVerification(auth.currentUser) : Promise.reject(new Error("Entre novamente para reenviar o e-mail."));
 export const logout = () => signOut(auth!);
 export let role = "",
   email = "";
@@ -82,8 +112,16 @@ export function observe(callback: (state: string) => void) {
       callback("login");
       return;
     }
+    if (!user.emailVerified) {
+      callback("verify-email");
+      return;
+    }
     try {
-      const member = (await getDocFromServer(ref("members", user.uid))).data();
+      let member = (await getDocFromServer(ref("members", user.uid))).data();
+      if (!member) {
+        const joined = await provisionMemberFromInvite(user);
+        if (joined) member = (await getDocFromServer(ref("members", user.uid))).data();
+      }
       if (auth?.currentUser?.uid !== user.uid) return;
       if (member?.active) {
         role = member.role;
@@ -130,7 +168,7 @@ const created = () => ({
   createdAt: serverTimestamp(),
 });
 export async function create(c: string, data: Record<string, any>) {
-  const id = c === "assets" ? data.plate : c === "parts" ? data.sku : null;
+  const id = c === "assets" ? data.plate : c === "parts" ? data.sku : c === "invites" ? data.email.toLowerCase() : null;
   const target = id ? ref(c, id) : doc(base(c));
   if (id) {
     await runTransaction(db!, async (tx) => {
