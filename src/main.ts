@@ -7,6 +7,20 @@ import { forms, routes, titles, writeRoles, type Field } from "./catalog";
 import { esc as e, money, today, due, isOpen, purchaseValue } from "./domain";
 type Row = db.Row;
 const app = document.querySelector<HTMLDivElement>("#app")!;
+const themeButton = document.createElement("button");
+themeButton.type = "button";
+themeButton.className = "theme-toggle";
+document.body.append(themeButton);
+function setTheme(theme: string) {
+  document.documentElement.dataset.theme = theme;
+  themeButton.textContent = theme === "dark" ? "☀ Tema claro" : "☾ Tema escuro";
+  themeButton.setAttribute("aria-label", themeButton.textContent);
+  try { localStorage.setItem("patio-theme", theme); } catch { /* preferência indisponível */ }
+}
+let savedTheme = "";
+try { savedTheme = localStorage.getItem("patio-theme") || ""; } catch { /* preferência indisponível */ }
+setTheme(savedTheme === "dark" || savedTheme === "light" ? savedTheme : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+themeButton.onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!;
 let registering = false,
   cache: Record<string, Row[]> = {},

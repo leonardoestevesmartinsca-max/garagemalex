@@ -338,3 +338,56 @@ select:focus-visible {
   outline: 3px solid #588732;
   outline-offset: 2px;
 }
+
+/* Preferência de aparência disponível também na tela de acesso. */
+.theme-toggle {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 20;
+  min-height: 44px;
+  box-shadow: 0 2px 12px #0003;
+}
+html[data-theme="dark"] { color-scheme: dark; }
+html[data-theme="dark"] body { background: #101c19; color: #e5eee8; }
+html[data-theme="dark"] header,
+html[data-theme="dark"] .card,
+html[data-theme="dark"] section.panel,
+html[data-theme="dark"] dialog { background: #1a2b26; border-color: #40544b; color: #e5eee8; }
+html[data-theme="dark"] input,
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea { background: #223730; color: #f3f8f4; border-color: #668176; }
+html[data-theme="dark"] .link,
+html[data-theme="dark"] a { color: #b7e4c5; }
+html[data-theme="dark"] nav a.active { color: #153a2d; }
+html[data-theme="dark"] .card strong { color: #a5dbb6; }
+html[data-theme="dark"] th,
+html[data-theme="dark"] .muted,
+html[data-theme="dark"] small { color: #b7cbbd; }
+html[data-theme="dark"] td,
+html[data-theme="dark"] th,
+html[data-theme="dark"] fieldset { border-color: #40544b; }
+html[data-theme="dark"] .notice { background: #514521; }
+html[data-theme="dark"] .error { color: #ffaca5; }
+
+@media (max-width: 760px) {
+  body { overflow-x: hidden; }
+  .login { min-height: 100dvh; }
+  .loginbox { width: auto; max-width: 480px; padding: 28px 20px 90px; }
+  .layout > div { min-width: 0; }
+  header { flex-wrap: wrap; justify-content: flex-start; gap: 6px; padding: 8px 12px; }
+  header span { flex: 1 1 100%; overflow-wrap: anywhere; order: 2; }
+  header button { min-height: 44px; }
+  aside.open { max-height: 65dvh; overflow-y: auto; }
+  nav a { min-height: 44px; display: flex; align-items: center; }
+  main { padding-bottom: 90px; }
+  .panel, .card { min-width: 0; }
+  section.panel { padding: 14px; }
+  .scroll { max-width: 100%; -webkit-overflow-scrolling: touch; }
+  table { min-width: 560px; }
+  input, select, textarea { font-size: 16px; }
+  button, .btn { min-height: 44px; }
+  dialog { width: calc(100% - 24px); max-height: 85dvh; overflow-y: auto; padding: 16px; }
+  .filters input { max-width: 100%; }
+  .theme-toggle { font-size: 13px; padding: 8px 12px; }
+}
