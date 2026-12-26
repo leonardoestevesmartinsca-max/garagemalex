@@ -66,7 +66,11 @@ const err = (x: unknown) => {
   if (code === "auth/network-request-failed")
     return "Não foi possível conectar ao Firebase. Verifique a conexão e tente novamente.";
   if (code === "auth/too-many-requests")
-    return "Muitas tentativas de acesso. Aguarde e tente novamente.";
+    return "O Firebase limitou temporariamente os envios ou tentativas. Aguarde alguns minutos e tente reenviar a confirmação.";
+  if (code === "auth/quota-exceeded")
+    return "O limite de e-mails do Firebase foi atingido. Aguarde a renovação da cota ou configure o envio de e-mails no Firebase Authentication.";
+  if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri" || code === "auth/missing-continue-uri")
+    return "O domínio usado no link de confirmação não está autorizado. Adicione o domínio do app em Firebase Authentication → Settings → Authorized domains.";
   if (code === "auth/popup-closed-by-user")
     return "A janela do Google foi fechada antes da conclusão do acesso.";
   if (code.startsWith("auth/"))
@@ -91,7 +95,7 @@ function gate(state: string) {
     (state === "pending" ? "Acesso ainda não liberado" : state === "verify-email" ? "Confirme seu e-mail" : state === "access-error" ? "Não foi possível verificar o acesso" : registering ? "Criar conta" : "Entrar no Pátio") +
     "</h1>" +
     (state === "pending" || state === "verify-email" || state === "access-error"
-      ? '<p>' + (state === "pending" ? 'Este e-mail ainda não tem um convite ativo para a garagem. Peça ao administrador para autorizar seu e-mail e seu perfil.' : state === "verify-email" ? 'Enviamos um link de confirmação para seu e-mail. Confirme a mensagem e depois volte aqui para continuar.' : 'Confira sua conexão e as regras publicadas no Firestore. Se o problema continuar, peça ajuda ao administrador.') + '</p>' +
+      ? '<p>' + (state === "pending" ? 'Este e-mail ainda não tem um convite ativo para a garagem. Peça ao administrador para autorizar seu e-mail e seu perfil.' : state === "verify-email" ? 'O link de confirmação foi solicitado para <strong>' + e(db.email) + '</strong>. Confira também Spam, Lixo eletrônico e Promoções. Se não chegar, use o botão para reenviar.' : 'Confira sua conexão e as regras publicadas no Firestore. Se o problema continuar, peça ajuda ao administrador.') + '</p>' +
         (state === "verify-email" ? '<button id="checkEmail">Já confirmei meu e-mail</button><button class="link" id="resendEmail" type="button">Reenviar confirmação</button>' : '') +
         '<button id="exit" class="link">Sair</button>'
       : '<form class="stack" id="login"><label>E-mail<input name="email" type="email" autocomplete="email" required></label><label>Senha<input name="password" type="password" ' + (registering ? 'minlength="8" ' : '') + 'autocomplete="' + (registering ? 'new-password' : 'current-password') + '" required></label>' +
