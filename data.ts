@@ -1,0 +1,303 @@
+import { isOpen } from "./domain";
+import { initializeApp } from "firebase/app";
+import {
+  connectAuthEmulator,
+  getAuth,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signOut,
+} from "firebase/auth";
+import {
+  connectFirestoreEmulator,
+  writeBatch,
+  getFirestore,
+  collection,
+  doc,
+  getDocFromServer,
+  getDocsFromServer,
+  query,
+  limit,
+  startAfter,
+  where,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
+} from "firebase/firestore";
+export const settings = import.meta.env;
+const project = settings.VITE_FIREBASE_PROJECT_ID;
+export const ready = !!(
+  project &&
+  settings.VITE_FIREBASE_API_KEY &&
+  settings.VITE_FIREBASE_APP_ID &&
+  settings.VITE_ORG_ID
+);
+const app = ready
+  ? initializeApp({
+      projectId: project,
+      apiKey: settings.VITE_FIREBASE_API_KEY,
+      appId: settings.VITE_FIREBASE_APP_ID,
+      authDomain: project + ".firebaseapp.com",
+    })
+  : null;
+const auth = app ? getAuth(app) : null,
+  db = app ? getFirestore(app) : null;
+if (
+  import.meta.env.DEV &&
+  settings.VITE_USE_EMULATORS === "true" &&
+  auth &&
+  db
+) {
+  connectAuthEmulator(auth, "http://127.0.0.1:9198", { disableWarnings: true });
+  connectFirestoreEmulator(db, "127.0.0.1", 8180);
+}
+export const org = settings.VITE_ORG_ID;
+export const login = (email: string, password: string) =>
+  signInWithEmailAndPassword(auth!, email, password);
+export const reset = (email: string) => sendPasswordResetEmail(auth!, email);
+export const logout = () => signOut(auth!);
+export let role = "",
+  email = "";
+const base = (c: string) => collection(db!, "organizations", org, c);
+const ref = (c: string, id: string) => doc(base(c), id);
+export function observe(callback: (state: string) => void) {
+  if (!auth) {
+    callback("login");
+    return;
+  }
+  onAuthStateChanged(auth, async (user) => {
+    role = "";
+    email = user?.email || "";
+    if (!user) {
+      callback("login");
+      return;
+    }
+    try {
+      const member = (await getDocFromServer(ref("members", user.uid))).data();
+      if (auth?.currentUser?.uid !== user.uid) return;
+      if (member?.active) {
+        role = member.role;
+        callback("ok");
+      } else callback("denied");
+    } catch {
+      callback("denied");
+    }
+  });
+}
+export type Row = { id: string; [key: string]: any };
+export async function list(
+  c: string,
+  filters: QueryConstraint[] = [],
+): Promise<Row[]> {
+  const rows: Row[] = [];
+  let cursor: QueryDocumentSnapshot | undefined;
+  do {
+    const constraints =
+      role === "mecanico" && c === "orders"
+        ? [where("executor", "==", email)]
+        : [];
+    const page = await getDocsFromServer(
+      query(
+        base(c),
+        ...filters,
+        ...constraints,
+        ...(cursor ? [startAfter(cursor)] : []),
+        limit(200),
+      ),
+    );
+    rows.push(...page.docs.map((d) => ({ ...d.data(), id: d.id })));
+    cursor = page.size === 200 ? page.docs.at(-1) : undefined;
+  } while (cursor);
+  return rows;
+}
+const updated = () => ({
+  updatedBy: auth!.currentUser!.uid,
+  updatedAt: serverTimestamp(),
+});
+const created = () => ({
+  ...updated(),
+  createdBy: auth!.currentUser!.uid,
+  createdAt: serverTimestamp(),
+});
+export async function create(c: string, data: Record<string, any>) {
+  const id = c === "assets" ? data.plate : c === "parts" ? data.sku : null;
+  const target = id ? ref(c, id) : doc(base(c));
+  if (id) {
+    await runTransaction(db!, async (tx) => {
+      if ((await tx.get(target)).exists())
+        throw Error("Identificador já cadastrado.");
+      tx.set(target, { ...data, ...created() });
+    });
+  } else await setDoc(target, { ...data, ...created() });
+}
+export async function edit(c: string, id: string, data: Record<string, any>) {
+  await updateDoc(ref(c, id), { ...data, ...updated() });
+}
+export async function move(
+  kind: "entrada" | "consumo",
+  source: string,
+  qty: number,
+  date: string,
+  orderId = "",
+) {
+  if (!navigator.onLine)
+    throw Error("É necessária conexão para movimentar o estoque.");
+  const movement = doc(base("movements"));
+  await runTransaction(db!, async (tx) => {
+    const target = ref(kind === "entrada" ? "purchases" : "lots", source),
+      item = (await tx.get(target)).data();
+    if (!item || !Number.isSafeInteger(qty) || qty <= 0)
+      throw Error("Quantidade inválida.");
+    let lotId = source,
+      purchaseId = item.purchaseId;
+    if (kind === "entrada") {
+      if (item.received + qty > item.qty)
+        throw Error("Quantidade superior ao saldo do pedido.");
+      lotId = movement.id;
+      purchaseId = source;
+      tx.set(ref("lots", lotId), {
+        purchaseId,
+        partId: item.partId,
+        received: qty,
+        balance: qty,
+        unitCost: item.unitCost,
+        lastMove: movement.id,
+        date,
+        ...created(),
+      });
+      tx.update(target, {
+        received: item.received + qty,
+        lastMove: movement.id,
+        ...updated(),
+      });
+    } else {
+      const order = ref("orders", orderId),
+        os = (await tx.get(order)).data();
+      if (
+        !os ||
+        !isOpen(os.status) ||
+        qty > item.balance - (item.reserved || 0)
+      )
+        throw Error("Confira a OS e o saldo atual do lote.");
+      tx.update(target, {
+        balance: item.balance - qty,
+        lastMove: movement.id,
+        ...updated(),
+      });
+      tx.update(order, {
+        materials: os.materials + qty * item.unitCost,
+        lastMove: movement.id,
+        ...updated(),
+      });
+    }
+    tx.set(movement, {
+      kind,
+      lotId,
+      purchaseId,
+      orderId,
+      qty,
+      date,
+      ...created(),
+    });
+  });
+}
+export { db, auth, base, ref, created, updated };
+export async function complete(
+  id: string,
+  date: string,
+  planId: string,
+  km: number,
+) {
+  await runTransaction(db!, async (tx) => {
+    const target = ref("orders", id),
+      order = (await tx.get(target)).data();
+    if (!order || !isOpen(order.status) || date < order.date)
+      throw Error("Confira a situação da OS e a data da conclusão.");
+    if (planId) {
+      const targetPlan = ref("plans", planId),
+        p = (await tx.get(targetPlan)).data();
+      if (
+        !p ||
+        p.assetId !== order.assetId ||
+        p.type !== order.type ||
+        p.date > date ||
+        km < p.km ||
+        (p.intervalKm && km < 0)
+      )
+        throw Error("Confira o plano, a data e o odômetro de conclusão.");
+      tx.update(targetPlan, { date, km, lastOrderId: id, ...updated() });
+    }
+    tx.update(target, {
+      status: "concluida",
+      completedDate: date,
+      ...(planId ? { planId } : {}),
+      ...updated(),
+    });
+  });
+}
+export async function external(id: string, v: Record<string, any>) {
+  const part = doc(base("externalItems")),
+    target = ref("orders", id);
+  await runTransaction(db!, async (tx) => {
+    const o = (await tx.get(target)).data();
+    if (!o || !isOpen(o.status)) throw Error("A OS precisa estar aberta.");
+    tx.set(part, { ...v, orderId: id, ...created() });
+    tx.update(target, {
+      directCost: (o.directCost || 0) + v.qty * v.unitCost,
+      lastExternalId: part.id,
+      ...updated(),
+    });
+  });
+}
+export async function importFleet(data: Record<string, any>[]) {
+  await runTransaction(db!, async (tx) => {
+    const targets = data.map((r) => ref("assets", r.plate));
+    const found = await Promise.all(targets.map((target) => tx.get(target)));
+    if (found.some((d) => d.exists()))
+      throw Error("Há placas já cadastradas. Nenhum ativo foi importado.");
+    targets.forEach((target, i) =>
+      tx.set(target, { ...data[i], ...created() }),
+    );
+  });
+}
+export async function purchaseLines(lines: Record<string, any>[]) {
+  const batch = writeBatch(db!),
+    orderRef = doc(base("purchases")).id;
+  for (const row of lines)
+    batch.set(doc(base("purchases")), {
+      ...row,
+      orderRef,
+      received: 0,
+      lastMove: "",
+      ...created(),
+    });
+  await batch.commit();
+}
+
+export async function periodData(c: string, start: string, end: string) {
+  if (c === "orders") {
+    const groups = await Promise.all([
+      list(c, [where("status", "in", ["aberta", "agendada", "em_execucao"])]),
+      list(c, [
+        where("completedDate", ">=", start),
+        where("completedDate", "<=", end),
+      ]),
+    ]);
+    return [...new Map(groups.flat().map((r) => [r.id, r])).values()];
+  }
+  if (c === "movements" || c === "payments" || c === "refunds")
+    return list(c, [where("date", ">=", start), where("date", "<=", end)]);
+  return list(c);
+}
+export const itemsForOrder = (id: string) =>
+  list("externalItems", [where("orderId", "==", id)]);
+
+export async function alertSettings(): Promise<Row[]> {
+  const d = await getDocFromServer(ref("settings", "alerts"));
+  return d.exists() ? [{ ...d.data(), id: d.id }] : [];
+}
+export const reservationsForOrder = (id: string) =>
+  list("reservations", [where("orderId", "==", id)]);

@@ -1,0 +1,674 @@
+// Execute dentro de "firebase emulators:exec --only firestore --project demo-garagem".
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { initializeApp, deleteApp } from "firebase/app";
+import {
+  collection,
+  connectFirestoreEmulator,
+  deleteDoc,
+  doc,
+  getDocFromServer,
+  getDocsFromServer,
+  getFirestore,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
+
+const address = process.env.FIRESTORE_EMULATOR_HOST;
+if (!address)
+  throw Error("Defina FIRESTORE_EMULATOR_HOST para o emulador de testes.");
+const [host, port] = address.split(":");
+const projectId = "demo-garagem";
+const org = "test-" + randomUUID();
+const apps = [];
+after(async () => {
+  await Promise.all(apps.map(deleteApp));
+});
+function client(uid) {
+  const app = initializeApp(
+    { projectId, apiKey: "demo", appId: "demo" },
+    randomUUID(),
+  );
+  apps.push(app);
+  const db = getFirestore(app);
+  connectFirestoreEmulator(
+    db,
+    host,
+    Number(port),
+    uid
+      ? {
+          mockUserToken: { sub: uid, email: uid + "@teste.local" },
+        }
+      : {},
+  );
+  return db;
+}
+const f = (db, c, id) => doc(db, "organizations", org, c, id);
+const update = (uid) => ({ updatedBy: uid, updatedAt: serverTimestamp() });
+const create = (uid) => ({
+  createdBy: uid,
+  createdAt: serverTimestamp(),
+  ...update(uid),
+});
+const denied = (promise) =>
+  assert.rejects(promise, { code: "permission-denied" });
+async function provision(uid, role, active = true) {
+  const url =
+    "http://" +
+    address +
+    "/v1/projects/" +
+    projectId +
+    "/databases/(default)/documents/organizations/" +
+    org +
+    "/members/" +
+    uid;
+  const result = await fetch(url, {
+    method: "PATCH",
+    headers: {
+      Authorization: "Bearer owner",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      fields: { role: { stringValue: role }, active: { booleanValue: active } },
+    }),
+  });
+  assert.equal(result.ok, true, await result.text());
+}
+const purchase = {
+  partId: "FILTRO",
+  supplierId: "oficina",
+  brand: "Marca",
+  qty: 10,
+  received: 0,
+  unitCost: 8000,
+  date: "2026-03-10",
+  invoice: "001",
+  warranty: "2027-03-10",
+  lastMove: "",
+};
+const order = {
+  assetId: "ABC1D23",
+  type: "preventiva",
+  status: "aberta",
+  date: "2026-03-11",
+  executor: "mec@teste.local",
+  location: "Garagem",
+  description: "Troca do filtro",
+  labor: 16000,
+  materials: 0,
+  lastMove: "",
+  completedDate: "",
+};
+function receipt(db, mid, qty) {
+  const p = f(db, "purchases", "pedido");
+  return runTransaction(db, async (tx) => {
+    const total = (await tx.get(p)).get("received") + qty;
+    tx.update(p, { received: total, lastMove: mid, ...update("buyer") });
+    tx.set(f(db, "lots", mid), {
+      purchaseId: "pedido",
+      partId: "FILTRO",
+      received: qty,
+      balance: qty,
+      unitCost: 8000,
+      lastMove: mid,
+      date: "2026-03-11",
+      ...create("buyer"),
+    });
+    tx.set(f(db, "movements", mid), {
+      kind: "entrada",
+      lotId: mid,
+      purchaseId: "pedido",
+      orderId: "",
+      qty,
+      date: "2026-03-11",
+      ...create("buyer"),
+    });
+  });
+}
+function consume(db, lotId, qty, mid) {
+  return runTransaction(db, async (tx) => {
+    const lot = f(db, "lots", lotId),
+      os = f(db, "orders", "os");
+    const [stock, job] = await Promise.all([tx.get(lot), tx.get(os)]);
+    tx.update(lot, {
+      balance: stock.get("balance") - qty,
+      lastMove: mid,
+      ...update("mec"),
+    });
+    tx.update(os, {
+      materials: job.get("materials") + qty * 8000,
+      lastMove: mid,
+      ...update("mec"),
+    });
+    tx.set(f(db, "movements", mid), {
+      kind: "consumo",
+      lotId,
+      purchaseId: "pedido",
+      orderId: "os",
+      qty,
+      date: "2026-03-12",
+      ...create("mec"),
+    });
+  });
+}
+function reverseMovement(db, uid, sourceId, qty, id) {
+  return runTransaction(db, async (tx) => {
+    const source = f(db, "movements", sourceId),
+      origin = (await tx.get(source)).data();
+    const inbound = origin.kind === "entrada",
+      lotRef = f(db, "lots", origin.lotId);
+    const relatedRef = inbound
+      ? f(db, "purchases", origin.purchaseId)
+      : f(db, "orders", origin.orderId);
+    const [lot, related] = await Promise.all([
+      tx.get(lotRef),
+      tx.get(relatedRef),
+    ]);
+    tx.update(lotRef, {
+      balance: lot.get("balance") + (inbound ? -qty : qty),
+      lastMove: id,
+      ...update(uid),
+    });
+    tx.update(
+      relatedRef,
+      inbound
+        ? {
+            received: related.get("received") - qty,
+            lastMove: id,
+            ...update(uid),
+          }
+        : {
+            materials: related.get("materials") - lot.get("unitCost") * qty,
+            lastMove: id,
+            ...update(uid),
+          },
+    );
+    tx.update(source, {
+      reversed: (origin.reversed ?? 0) + qty,
+      lastReversal: id,
+      ...update(uid),
+    });
+    tx.set(f(db, "movements", id), {
+      kind: inbound ? "devolucao_fornecedor" : "devolucao_estoque",
+      lotId: origin.lotId,
+      purchaseId: origin.purchaseId,
+      orderId: origin.orderId,
+      qty,
+      date: "2026-03-15",
+      sourceId,
+      reason: "Peça utilizável devolvida",
+      ...create(uid),
+    });
+  });
+}
+test("Papéis por empresa, recebimento parcelado, concorrência e custo histórico", async (t) => {
+  const admin = client("adm"),
+    buyer = client("buyer"),
+    mec = client("mec"),
+    manager = client("gerente");
+  const outsider = client("externo"),
+    guest = client(),
+    finance = client("fin"),
+    inactive = client("off");
+  await Promise.all([
+    provision("adm", "admin"),
+    provision("buyer", "comprador"),
+    provision("mec", "mecanico"),
+    provision("gerente", "gerente"),
+    provision("fin", "financeiro"),
+    provision("off", "admin", false),
+  ]);
+  await t.test(
+    "Membro ativo entra, demais acessos e promoção de perfil são recusados",
+    async () => {
+      assert.equal(
+        (await getDocFromServer(f(admin, "members", "adm"))).get("active"),
+        true,
+      );
+      for (const db of [outsider, guest, inactive]) {
+        await denied(
+          getDocsFromServer(collection(db, "organizations", org, "assets")),
+        );
+      }
+      await denied(
+        getDocsFromServer(
+          collection(admin, "organizations", "outra", "assets"),
+        ),
+      );
+      await denied(updateDoc(f(mec, "members", "mec"), { role: "admin" }));
+      await denied(
+        setDoc(f(admin, "members", "novo"), { role: "admin", active: true }),
+      );
+    },
+  );
+  await t.test(
+    "Cadastros usam tipos, chaves imutáveis e valores monetários inteiros",
+    async () => {
+      const asset = {
+        plate: "ABC1D23",
+        type: "caminhao",
+        model: "Modelo",
+        fleet: "01",
+        km: 100000,
+        date: "2026-03-10",
+        status: "ativo",
+      };
+      await setDoc(f(manager, "assets", asset.plate), {
+        ...asset,
+        ...create("gerente"),
+      });
+      await denied(
+        updateDoc(f(mec, "assets", asset.plate), { km: 99, ...update("mec") }),
+      );
+      await setDoc(f(buyer, "parts", "FILTRO"), {
+        name: "Filtro de óleo",
+        sku: "FILTRO",
+        unit: "un",
+        minimum: 2,
+        brand: "",
+        ...create("buyer"),
+      });
+      await setDoc(f(buyer, "suppliers", "oficina"), {
+        name: "Oficina",
+        contact: "",
+        taxId: "",
+        city: "",
+        ...create("buyer"),
+      });
+      await denied(
+        setDoc(f(buyer, "purchases", "invalida"), {
+          ...purchase,
+          unitCost: -1,
+          ...create("buyer"),
+        }),
+      );
+      await denied(
+        setDoc(f(buyer, "purchases", "invalida"), {
+          ...purchase,
+          partId: "inexistente",
+          ...create("buyer"),
+        }),
+      );
+      await denied(
+        setDoc(f(buyer, "purchases", "invalida"), {
+          ...purchase,
+          ...create("adm"),
+        }),
+      );
+      await setDoc(f(buyer, "purchases", "pedido"), {
+        ...purchase,
+        ...create("buyer"),
+      });
+      await denied(getDocFromServer(f(mec, "purchases", "pedido")));
+      await denied(deleteDoc(f(admin, "purchases", "pedido")));
+      await denied(
+        setDoc(f(finance, "orders", "nova"), { ...order, ...create("fin") }),
+      );
+      await setDoc(f(manager, "orders", "os"), {
+        ...order,
+        ...create("gerente"),
+      });
+      await setDoc(f(manager, "orders", "privada"), {
+        ...order,
+        executor: "outro@teste.local",
+        ...create("gerente"),
+      });
+      await denied(getDocFromServer(f(mec, "orders", "privada")));
+      await denied(
+        getDocsFromServer(collection(mec, "organizations", org, "orders")),
+      );
+      const assigned = query(
+        collection(mec, "organizations", org, "orders"),
+        where("executor", "==", "mec@teste.local"),
+      );
+      assert.equal((await getDocsFromServer(assigned)).size, 1);
+    },
+  );
+  await t.test(
+    "Duas entregas preservadas, sem ajuste isolado, excesso ou reaplicação",
+    async () => {
+      await denied(
+        updateDoc(f(buyer, "purchases", "pedido"), {
+          received: 6,
+          lastMove: "incompleto",
+          ...update("buyer"),
+        }),
+      );
+      await receipt(buyer, "entrega1", 6);
+      await receipt(buyer, "entrega2", 4);
+      await denied(receipt(buyer, "excesso", 1));
+      await denied(receipt(buyer, "entrega1", 6));
+      assert.equal(
+        (await getDocFromServer(f(buyer, "purchases", "pedido"))).get(
+          "received",
+        ),
+        10,
+      );
+      assert.equal(
+        (await getDocFromServer(f(buyer, "lots", "entrega2"))).get("balance"),
+        4,
+      );
+    },
+  );
+  await t.test(
+    "Baixa concorrente aplica custo e quantidade uma vez e preserva o saldo",
+    async () => {
+      const result = await Promise.allSettled([
+        consume(mec, "entrega1", 6, "uso1"),
+        consume(mec, "entrega1", 6, "uso2"),
+      ]);
+      assert.equal(result.filter((r) => r.status === "fulfilled").length, 1);
+      assert.equal(
+        (await getDocFromServer(f(mec, "lots", "entrega1"))).get("balance"),
+        0,
+      );
+      assert.equal(
+        (await getDocFromServer(f(mec, "orders", "os"))).get("materials"),
+        48000,
+      );
+      const batch = writeBatch(mec);
+      batch.update(f(mec, "lots", "entrega2"), {
+        balance: 3,
+        lastMove: "sem-os",
+        ...update("mec"),
+      });
+      batch.set(f(mec, "movements", "sem-os"), {
+        kind: "consumo",
+        lotId: "entrega2",
+        purchaseId: "pedido",
+        orderId: "os",
+        qty: 1,
+        date: "2026-03-15",
+        ...create("mec"),
+      });
+      await denied(batch.commit());
+    },
+  );
+  await t.test(
+    "Devoluções exigem autorização, saldo disponível e vínculo íntegro",
+    async () => {
+      const origin = (await getDocFromServer(f(admin, "lots", "entrega1"))).get(
+        "lastMove",
+      );
+      await denied(reverseMovement(mec, "mec", origin, 2, "sem-autorizacao"));
+      await reverseMovement(manager, "gerente", origin, 2, "volta1");
+      assert.equal(
+        (await getDocFromServer(f(admin, "lots", "entrega1"))).get("balance"),
+        2,
+      );
+      assert.equal(
+        (await getDocFromServer(f(admin, "orders", "os"))).get("materials"),
+        32000,
+      );
+      await denied(
+        reverseMovement(manager, "gerente", origin, 5, "excede-uso"),
+      );
+      await denied(
+        reverseMovement(buyer, "buyer", "entrega1", 3, "excede-disponivel"),
+      );
+      await reverseMovement(
+        buyer,
+        "buyer",
+        "entrega1",
+        2,
+        "retorno-fornecedor",
+      );
+      assert.equal(
+        (await getDocFromServer(f(admin, "lots", "entrega1"))).get("balance"),
+        0,
+      );
+      assert.equal(
+        (await getDocFromServer(f(admin, "purchases", "pedido"))).get(
+          "received",
+        ),
+        8,
+      );
+      assert.equal(
+        (await getDocFromServer(f(manager, "movements", origin))).get(
+          "reversed",
+        ),
+        2,
+      );
+      const stockMovement = f(manager, "movements", "volta1");
+      await denied(
+        updateDoc(stockMovement, {
+          reason: "Outro motivo",
+          ...update("gerente"),
+        }),
+      );
+      await updateDoc(f(mec, "orders", "os"), {
+        completedDate: "2026-03-15",
+        status: "concluida",
+        ...update("mec"),
+      });
+      await denied(consume(mec, "entrega2", 1, "uso3"));
+      await denied(reverseMovement(manager, "gerente", origin, 1, "fechada"));
+      await denied(
+        updateDoc(f(admin, "orders", "os"), { labor: 0, ...update("adm") }),
+      );
+      assert.equal(
+        (await getDocFromServer(f(admin, "lots", "entrega2"))).get("balance"),
+        4,
+      );
+    },
+  );
+  await t.test(
+    "Peça fornecida pela oficina entra no custo direto sem movimentar estoque",
+    async () => {
+      const os = f(manager, "orders", "privada"),
+        item = f(manager, "externalItems", "oficina1");
+      const direct = {
+        orderId: "privada",
+        name: "Correia",
+        brand: "Fabricante",
+        qty: 2,
+        unitCost: 7500,
+        date: "2026-03-14",
+        ...create("gerente"),
+      };
+      await denied(setDoc(item, direct));
+      await denied(
+        updateDoc(os, {
+          directCost: 15000,
+          lastExternalId: "oficina1",
+          ...update("gerente"),
+        }),
+      );
+      const batch = writeBatch(manager);
+      batch.set(item, direct);
+      batch.update(os, {
+        directCost: 15000,
+        lastExternalId: "oficina1",
+        ...update("gerente"),
+      });
+      await batch.commit();
+      assert.equal((await getDocFromServer(os)).get("directCost"), 15000);
+      await denied(getDocFromServer(f(mec, "externalItems", "oficina1")));
+      await denied(updateDoc(item, { qty: 1, ...update("gerente") }));
+    },
+  );
+  await t.test(
+    "Conclusão com troca de óleo atualiza o plano uma vez na mesma transação",
+    async () => {
+      const initial = {
+        assetId: "ABC1D23",
+        type: "troca_oleo",
+        date: "2026-03-01",
+        km: 90000,
+        days: 180,
+        intervalKm: 10000,
+        ...create("gerente"),
+      };
+      const plan = f(manager, "plans", "oleo"),
+        os = f(manager, "orders", "oleoMar");
+      await setDoc(plan, initial);
+      await setDoc(os, { ...order, type: "troca_oleo", ...create("gerente") });
+      const closed = {
+        status: "concluida",
+        completedDate: "2026-03-15",
+        planId: "oleo",
+        ...update("gerente"),
+      };
+      const progress = {
+        date: "2026-03-15",
+        km: 100000,
+        lastOrderId: "oleoMar",
+        ...update("gerente"),
+      };
+      await denied(updateDoc(os, closed));
+      await denied(updateDoc(plan, progress));
+      const invalid = writeBatch(manager);
+      invalid.update(os, closed);
+      invalid.update(plan, { ...progress, km: 89000 });
+      await denied(invalid.commit());
+      const batch = writeBatch(manager);
+      batch.update(os, closed);
+      batch.update(plan, progress);
+      await batch.commit();
+      const saved = (await getDocFromServer(plan)).data();
+      assert.equal(saved.km + saved.intervalKm, 110000);
+      await denied(updateDoc(plan, { ...progress, km: 101000 }));
+    },
+  );
+  await t.test(
+    "Pedido com linhas descontadas preserva frete, desconto e referência",
+    async () => {
+      const line = {
+        ...purchase,
+        supplierName: "Oficina",
+        orderRef: "PED-08",
+        discount: 1500,
+        freight: 2100,
+        ...create("buyer"),
+      };
+      await setDoc(f(buyer, "purchases", "linha1"), line);
+      await setDoc(f(buyer, "purchases", "linha2"), { ...line, qty: 5 });
+      const doc1 = (
+        await getDocFromServer(f(buyer, "purchases", "linha1"))
+      ).data();
+      assert.equal(
+        doc1.qty * doc1.unitCost - doc1.discount + doc1.freight,
+        80600,
+      );
+      await denied(
+        setDoc(f(buyer, "purchases", "errada"), {
+          ...line,
+          supplierName: "Nome diferente",
+        }),
+      );
+      await denied(
+        setDoc(f(buyer, "purchases", "errada"), { ...line, discount: 80001 }),
+      );
+      await denied(
+        setDoc(f(buyer, "purchases", "errada"), { ...line, freight: -1 }),
+      );
+      await denied(
+        updateDoc(f(buyer, "purchases", "linha1"), {
+          freight: 1,
+          ...update("buyer"),
+        }),
+      );
+    },
+  );
+  await t.test(
+    "Agenda, execução e cancelamento da OS seguem transições supervisionadas",
+    async () => {
+      const id = "programada",
+        os = f(manager, "orders", id),
+        stamp = update("gerente");
+      const fields = {
+        ...order,
+        status: "agendada",
+        scheduledDate: "2026-03-15",
+        priority: "alta",
+        mode: "externa",
+        ...create("gerente"),
+      };
+      await denied(setDoc(os, { ...fields, scheduledDate: "" }));
+      await setDoc(os, fields);
+      await denied(
+        updateDoc(f(mec, "orders", id), {
+          status: "cancelada",
+          ...update("mec"),
+        }),
+      );
+      await updateDoc(f(mec, "orders", id), {
+        status: "em_execucao",
+        ...update("mec"),
+      });
+      await denied(updateDoc(os, { status: "agendada", ...stamp }));
+      await updateDoc(os, {
+        status: "concluida",
+        completedDate: "2026-03-15",
+        ...stamp,
+      });
+      await denied(updateDoc(os, { status: "em_execucao", ...stamp }));
+      const cancel = f(manager, "orders", "cancelavel");
+      await setDoc(cancel, fields);
+      await updateDoc(cancel, { status: "cancelada", ...stamp });
+      await denied(updateDoc(cancel, { status: "aberta", ...stamp }));
+      await denied(
+        updateDoc(f(manager, "orders", "privada"), {
+          status: "cancelada",
+          ...stamp,
+        }),
+      );
+    },
+  );
+  await t.test(
+    "Cadastro ampliado mantém rastreabilidade após a mudança do nome do fornecedor",
+    async () => {
+      await updateDoc(f(buyer, "suppliers", "oficina"), {
+        name: "Oficina renomeada",
+        address: "Rua 1",
+        categories: "ambos",
+        notes: "",
+        ...update("buyer"),
+      });
+      assert.equal(
+        (await getDocFromServer(f(buyer, "purchases", "linha1"))).get(
+          "supplierName",
+        ),
+        "Oficina",
+      );
+      await denied(
+        updateDoc(f(buyer, "purchases", "linha1"), {
+          supplierName: "Oficina renomeada",
+          ...update("buyer"),
+        }),
+      );
+      await updateDoc(f(manager, "assets", "ABC1D23"), {
+        year: 2024,
+        chassis: "XYZ",
+        notes: "",
+        entryDate: "2024-02-29",
+        ...update("gerente"),
+      });
+      await denied(
+        updateDoc(f(manager, "assets", "ABC1D23"), {
+          entryDate: "2025-02-29",
+          ...update("gerente"),
+        }),
+      );
+      await denied(
+        updateDoc(f(manager, "assets", "ABC1D23"), {
+          year: 2101,
+          ...update("gerente"),
+        }),
+      );
+      await updateDoc(f(buyer, "parts", "FILTRO"), {
+        category: "Motor",
+        manufacturerCode: "MX-1",
+        compatibility: "Modelo",
+        description: "Filtro",
+        ...update("buyer"),
+      });
+    },
+  );
+});

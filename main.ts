@@ -1,0 +1,1956 @@
+import "./style.css";
+import { reverse as reverseMove } from "./reversals";
+import { header as fleetHeader, parseFleet } from "./import";
+import * as db from "./data";
+import * as controls from "./inventoryControls";
+import { forms, routes, titles, writeRoles, type Field } from "./catalog";
+import { esc as e, money, today, due, isOpen, purchaseValue } from "./domain";
+type Row = db.Row;
+const app = document.querySelector<HTMLDivElement>("#app")!;
+const $ = (s: string) => document.querySelector<HTMLElement>(s)!;
+let cache: Record<string, Row[]> = {},
+  page = "dashboard",
+  active = false,
+  asset = "",
+  epoch = 0,
+  offset = 0,
+  sortKey = "",
+  reverse = false;
+const rows = (k: string) => cache[k] || [];
+const item = (k: string, id: string) => rows(k).find((r) => r.id === id);
+const can = (k: string) =>
+  db.role === "admin" || writeRoles[k]?.includes(db.role);
+const allowed = (k: string) =>
+  db.role !== "mecanico" ||
+  ![
+    "purchases",
+    "suppliers",
+    "payments",
+    "reports",
+    "externalItems",
+    "reservations",
+    "inventoryControls",
+    "warrantyClaims",
+    "refunds",
+  ].includes(k);
+const label = (k: string, id: string) => {
+  const r = item(k, id);
+  return r
+    ? r.plate ||
+        r.name ||
+        (k === "plans" ? r.assetId + " · " + display(r.type) : "") ||
+        (k === "orders" ? "OS " : k === "purchases" ? "Compra " : "Lote ") +
+          id.slice(0, 7)
+    : id;
+};
+const fmtDate = (s: string) => (s ? s.split("-").reverse().join("/") : "—");
+const display = (v: unknown) => String(v ?? "").replaceAll("_", " ");
+const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const err = (x: unknown) => {
+  const code = (x as { code?: string }).code || "";
+  if (code.includes("permission-denied"))
+    return "Seu perfil não tem permissão para esta operação. Confira o vínculo e as regras publicadas.";
+  if (code.startsWith("auth/"))
+    return "Não foi possível autenticar. Confira o e-mail, a senha e o método de acesso habilitado.";
+  return x instanceof Error
+    ? x.message
+    : "Não foi possível concluir a operação.";
+};
+const brand = '<div class="brand"><b>▰</b>Pátio</div>';
+function gate(state: string) {
+  active = state === "ok";
+  cache = {};
+  epoch++;
+  if (active) {
+    load();
+    return;
+  }
+  app.innerHTML =
+    '<div class="login"><div class="poster">' +
+    brand +
+    '<div><small>Gestão de garagem</small><h1>Frota e<br>manutenção.</h1></div><small>Central de operações</small></div><div class="loginbox"><span class="eyebrow">Acesso da equipe</span><h1>' +
+    (state === "denied" ? "Acesso indisponível" : "Entrar no Pátio") +
+    "</h1>" +
+    (state === "denied"
+      ? '<p>Verifique a conexão e peça ao administrador para conferir seu vínculo ativo com a empresa.</p><button id="exit">Sair</button>'
+      : '<form class="stack" id="login"><label>E-mail corporativo<input name="email" type="email" autocomplete="username" required></label><label>Senha<input name="password" type="password" autocomplete="current-password" required></label><button ' +
+        (db.ready ? "" : "disabled") +
+        '>Entrar</button><button class="link" id="reset" type="button">Recuperar senha</button></form>') +
+    '<div id="notice" role="status">' +
+    (!db.ready
+      ? "Configure o projeto Firebase conforme o README para habilitar o acesso."
+      : "") +
+    "</div></div></div>";
+  if (state === "denied") {
+    $("#exit").onclick = () => db.logout();
+    return;
+  }
+  const f = $("#login") as HTMLFormElement;
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      await db.login(f.email.value, f.password.value);
+    } catch (x) {
+      $("#notice").textContent = err(x);
+    }
+  };
+  $("#reset").onclick = async () => {
+    if (!db.ready || !f.email.reportValidity()) return;
+    try {
+      await db.reset(f.email.value);
+      $("#notice").textContent =
+        "Confira as instruções de recuperação no seu e-mail.";
+    } catch (x) {
+      $("#notice").textContent = err(x);
+    }
+  };
+}
+const collections = [
+  "assets",
+  "parts",
+  "suppliers",
+  "purchases",
+  "lots",
+  "movements",
+  "orders",
+  "plans",
+  "warranties",
+  "payments",
+  "externalItems",
+  "reservations",
+  "inventoryControls",
+  "settings",
+  "warrantyClaims",
+  "refunds",
+];
+const deps: Record<string, string[]> = {
+  assets: [
+    "assets",
+    "orders",
+    "plans",
+    "warranties",
+    "movements",
+    "lots",
+    "parts",
+  ],
+  orders: [
+    "orders",
+    "assets",
+    "lots",
+    "parts",
+    "movements",
+    "plans",
+    "externalItems",
+    "warranties",
+  ],
+  plans: ["plans", "assets"],
+  parts: ["parts", "lots"],
+  suppliers: ["suppliers"],
+  purchases: ["purchases", "suppliers", "parts", "lots", "payments"],
+  lots: [
+    "lots",
+    "parts",
+    "movements",
+    "orders",
+    "suppliers",
+    "purchases",
+    "inventoryControls",
+    "reservations",
+  ],
+  warranties: [
+    "warranties",
+    "orders",
+    "assets",
+    "purchases",
+    "parts",
+    "warrantyClaims",
+    "settings",
+  ],
+  payments: ["payments", "orders", "purchases", "refunds"],
+  settings: ["settings"],
+};
+async function load() {
+  if (!active) return;
+  const ticket = ++epoch;
+  const [path, search = ""] = location.hash.slice(2).split("?");
+  const [route, id] = path.split("/");
+  const params = new URLSearchParams(search);
+  page = Object.keys(routes).find((k) => routes[k] === route) || "dashboard";
+  asset = page === "assets" ? id || "" : "";
+  if (!allowed(page)) page = "dashboard";
+  if (params.has("q"))
+    sessionStorage.setItem("q-" + page, params.get("q") || "");
+  app.innerHTML =
+    '<div class="layout"><aside>' +
+    brand +
+    "<nav>" +
+    Object.keys(routes)
+      .filter(allowed)
+      .map(
+        (k) =>
+          '<a class="' +
+          (k === page ? "active" : "") +
+          '" href="#/' +
+          routes[k] +
+          '">' +
+          titles[k] +
+          "</a>",
+      )
+      .join("") +
+    '</nav></aside><div><header><button class="link menu" id="menu" aria-label="Alternar menu">☰ Menu</button><button id="lookup" class="link">⌕ Busca geral</button><span>' +
+    e(db.email) +
+    " · " +
+    e(db.role) +
+    '</span><button class="link" id="exit">Sair</button></header><main aria-live="polite">Carregando registros…</main></div></div>';
+  $("#lookup").onclick = globalSearch;
+  $("#menu").onclick = () => {
+    const side = $("aside");
+    side.classList.toggle(innerWidth <= 760 ? "open" : "hidden");
+  };
+  $("#exit").onclick = () => db.logout();
+  try {
+    const keys = (deps[page] || collections).filter(allowed);
+    const summary = ["dashboard", "reports"].includes(page),
+      end = sessionStorage.end || today(),
+      start = sessionStorage.start || end.slice(0, 7) + "-01";
+    const chartStart = new Date(end.slice(0, 7) + "-01T12:00:00Z");
+    chartStart.setUTCMonth(chartStart.getUTCMonth() - 5);
+    const earliest = [chartStart.toISOString().slice(0, 10), start].sort()[0];
+    const entries = await Promise.all(
+      keys
+        .filter(
+          (k) =>
+            !summary ||
+            !["externalItems", "reservations", "inventoryControls"].includes(k),
+        )
+        .map(async (k) => [
+          k,
+          k === "settings"
+            ? await db.alertSettings()
+            : summary
+              ? await db.periodData(k, k === "orders" ? earliest : start, end)
+              : await db.list(k),
+        ]),
+    );
+    if (ticket !== epoch) return;
+    cache = Object.fromEntries(entries);
+    if (page === "lots" && db.role === "mecanico") {
+      const groups = await Promise.all(
+        rows("orders")
+          .filter((r) => isOpen(r.status))
+          .map((r) => db.reservationsForOrder(r.id)),
+      );
+      if (ticket !== epoch) return;
+      cache.reservations = groups.flat();
+    }
+    render();
+  } catch (x) {
+    if (ticket === epoch) {
+      $("main").innerHTML =
+        '<p class="notice">' +
+        e(err(x)) +
+        '</p><button id="retry">Tentar novamente</button>';
+      $("#retry").onclick = load;
+    }
+  }
+}
+
+function fieldHTML([key, title, type, options]: Field, value?: any) {
+  let control = "";
+  if (type === "select" || type === "ref" || type === "optRef") {
+    const opts =
+      type === "select"
+        ? options!
+            .split("|")
+            .map((s) => [
+              s,
+              s === "caminhao" ? "Caminhão" : titleCase(display(s)),
+            ])
+        : rows(options!)
+            .filter(
+              (r) => key !== "orderId" || page !== "lots" || isOpen(r.status),
+            )
+            .map((r) => [r.id, label(options!, r.id)]);
+    control =
+      '<select name="' +
+      key +
+      '" ' +
+      (type === "optRef" ? "" : "required") +
+      '><option value="">Selecione</option>' +
+      opts
+        .map(
+          ([id, text]) =>
+            '<option value="' +
+            e(id) +
+            '" ' +
+            (id === value ? "selected" : "") +
+            ">" +
+            e(text) +
+            "</option>",
+        )
+        .join("") +
+      "</select>";
+  } else {
+    const numeric = ["money", "number", "positive", "km"].includes(type),
+      date = ["date", "optionalDate"].includes(type);
+    control =
+      '<input name="' +
+      key +
+      '" type="' +
+      (numeric
+        ? "number"
+        : date
+          ? "date"
+          : type === "email"
+            ? "email"
+            : "text") +
+      '" ' +
+      (!["optional", "optionalDate", "km"].includes(type) ? "required " : "") +
+      (numeric
+        ? ' min="' +
+          (type === "positive" ? 1 : 0) +
+          '" step="' +
+          (type === "money" ? ".01" : "1") +
+          '" '
+        : "") +
+      (type === "plate"
+        ? 'pattern="[A-Za-z]{3}-?[0-9][A-Za-z0-9][0-9]{2}" '
+        : type === "sku"
+          ? 'pattern="[A-Za-z0-9_-]+" '
+          : "") +
+      'value="' +
+      e(
+        value ??
+          (type === "date"
+            ? today()
+            : ["number", "money"].includes(type)
+              ? 0
+              : ""),
+      ) +
+      '">';
+  }
+  return "<label>" + e(title) + control + "</label>";
+}
+function modal(
+  title: string,
+  fields: Field[],
+  save: (v: Record<string, any>) => Promise<void>,
+  defaults: Record<string, any> = {},
+) {
+  const d = document.createElement("dialog");
+  document.body.append(d);
+  d.innerHTML =
+    "<h2>" +
+    e(title) +
+    '</h2><form><div class="fields">' +
+    fields.map((f) => fieldHTML(f, defaults[f[0]])).join("") +
+    '</div><p class="error" role="alert"></p><div class="actions"><button>Confirmar</button><button type="button" class="link">Voltar</button></div></form>';
+  const f = d.querySelector("form")!;
+  let dirty = false,
+    busy = false;
+  f.oninput = () => {
+    dirty = true;
+  };
+  const cancel = () => {
+    if (!busy && (!dirty || confirm("Descartar as alterações?"))) d.close();
+  };
+  d.oncancel = (ev) => {
+    ev.preventDefault();
+    cancel();
+  };
+  d.onclose = () => d.remove();
+  d.querySelector<HTMLButtonElement>(".link")!.onclick = cancel;
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (busy) return;
+    busy = true;
+    const btn = f.querySelector("button")!;
+    btn.disabled = true;
+    try {
+      const raw = new FormData(f),
+        values: Record<string, any> = {};
+      for (const [key, , type] of fields) {
+        const s = String(raw.get(key) || "").trim();
+        values[key] =
+          type === "money"
+            ? Math.round(Number(s) * 100)
+            : ["km", "number", "positive"].includes(type)
+              ? s === ""
+                ? -1
+                : Number(s)
+              : type === "plate"
+                ? s.toUpperCase().replace("-", "")
+                : type === "sku"
+                  ? s.toUpperCase()
+                  : s;
+      }
+      await save(values);
+      d.close();
+      await load();
+    } catch (x) {
+      d.querySelector(".error")!.textContent = err(x);
+    } finally {
+      busy = false;
+      btn.disabled = false;
+    }
+  };
+  d.showModal();
+}
+function add(k: string, defaults: Record<string, any> = {}) {
+  if (k === "purchases") {
+    purchaseDialog();
+    return;
+  }
+  modal(
+    "Novo registro · " + titles[k],
+    forms[k],
+    async (v) => {
+      if (k === "purchases") Object.assign(v, { received: 0, lastMove: "" });
+      if (k === "orders")
+        Object.assign(v, {
+          materials: 0,
+          lastMove: "",
+          status: v.scheduledDate ? "agendada" : "aberta",
+          completedDate: "",
+        });
+      if (
+        k === "payments" &&
+        (Number(!!v.purchaseId) + Number(!!v.orderId) !== 1 || v.amount <= 0)
+      )
+        throw Error("Escolha uma única origem e informe um valor positivo.");
+      if (
+        k === "plans" &&
+        ((!v.days && !v.intervalKm) || (v.intervalKm && v.km < 0))
+      )
+        throw Error(
+          "Informe um intervalo e a leitura de referência para planos por km.",
+        );
+      if (
+        k === "warranties" &&
+        ((v.endDate && v.endDate < v.date) ||
+          item("orders", v.orderId)?.assetId !== v.assetId)
+      )
+        throw Error("Confira o período e o ativo da OS.");
+      await db.create(k, v);
+    },
+    defaults,
+  );
+}
+const button = (act: string, id: string, title: string) =>
+  '<button data-act="' +
+  act +
+  '" data-id="' +
+  e(id) +
+  '">' +
+  title +
+  "</button>";
+function action(act: string, id: string) {
+  if (act === "inspect") {
+    if (page === "orders" && db.role === "mecanico") {
+      db.itemsForOrder(id)
+        .then((v) => {
+          if (page === "orders") {
+            cache.externalItems = v;
+            inspect(id);
+          }
+        })
+        .catch((x) => alert(err(x)));
+    } else inspect(id);
+    return;
+  }
+  if (act === "detail") {
+    location.hash = "/frota/" + encodeURIComponent(id);
+    return;
+  }
+  if (act === "receive" || act === "consume") {
+    const fields: Field[] = [
+      ["qty", "Quantidade", "positive"],
+      ["date", "Data", "date"],
+    ];
+    if (act === "consume")
+      fields.unshift(["orderId", "OS aberta", "ref", "orders"]);
+    modal(
+      act === "receive" ? "Receber peças" : "Aplicar lote em OS",
+      fields,
+      (v) =>
+        db.move(
+          act === "receive" ? "entrada" : "consumo",
+          id,
+          v.qty,
+          v.date,
+          v.orderId,
+        ),
+    );
+    return;
+  }
+  if (act === "start" || act === "cancelOS") {
+    modal(
+      act === "start"
+        ? "Iniciar execução da OS"
+        : "Cancelar OS sem peças aplicadas",
+      [],
+      () =>
+        db.edit("orders", id, {
+          status: act === "start" ? "em_execucao" : "cancelada",
+        }),
+    );
+    return;
+  }
+  if (
+    [
+      "reserve",
+      "release",
+      "applyReserved",
+      "adjust",
+      "claim",
+      "claimPurchase",
+      "closeClaim",
+      "refund",
+    ].includes(act)
+  ) {
+    const fields: Field[] = [["date", "Data", "date"]];
+    if (act === "reserve") fields.unshift(["orderId", "OS", "ref", "orders"]);
+    if (act === "adjust")
+      fields.push(["sign", "Tipo do ajuste", "select", "entrada|saida"]);
+    if (["reserve", "release", "applyReserved", "adjust"].includes(act))
+      fields.push(["qty", "Quantidade", "positive"]);
+    if (act === "refund")
+      fields.push(["amount", "Valor devolvido (R$)", "money"]);
+    if (act !== "applyReserved")
+      fields.push([
+        "reason",
+        act === "closeClaim" ? "Resultado da reclamação" : "Justificativa",
+        "text",
+      ]);
+    const names: Record<string, string> = {
+      reserve: "Reservar material",
+      release: "Liberar reserva",
+      applyReserved: "Aplicar reserva na OS",
+      adjust: "Ajustar saldo físico",
+      claim: "Abrir reclamação",
+      claimPurchase: "Reclamar garantia de compra",
+      closeClaim: "Encerrar reclamação",
+      refund: "Registrar reembolso",
+    };
+    modal(names[act], fields, (v) => {
+      if (act === "reserve")
+        return controls.reserve(id, v.orderId, v.qty, v.date, v.reason);
+      if (act === "release")
+        return controls.release(id, v.qty, v.date, v.reason);
+      if (act === "applyReserved")
+        return controls.applyReserved(id, v.qty, v.date);
+      if (act === "adjust")
+        return controls.adjust(
+          id,
+          (v.sign === "saida" ? -1 : 1) * v.qty,
+          v.date,
+          v.reason,
+        );
+      if (act === "refund")
+        return controls.refund(id, v.amount, v.date, v.reason);
+      if (act === "closeClaim")
+        return controls.closeClaim(id, v.date, v.reason);
+      return controls.openClaim(
+        id,
+        v.date,
+        v.reason,
+        act === "claimPurchase" ? "compra" : "garantia",
+      );
+    });
+    return;
+  }
+  if (act === "reverse") {
+    modal(
+      "Devolver peças",
+      [
+        ["qty", "Quantidade", "positive"],
+        ["date", "Data da devolução", "date"],
+        ["reason", "Motivo", "text"],
+      ],
+      (v) => reverseMove(id, v.qty, v.date, v.reason),
+    );
+    return;
+  }
+  if (act === "external") {
+    modal(
+      "Peça fornecida pela oficina",
+      [
+        ["name", "Peça", "text"],
+        ["brand", "Marca", "text"],
+        ["qty", "Quantidade", "positive"],
+        ["unitCost", "Custo unitário (R$)", "money"],
+        ["date", "Instalação", "date"],
+      ],
+      (v) => db.external(id, v),
+    );
+    return;
+  }
+  if (act === "close") {
+    modal(
+      "Concluir ordem de serviço",
+      [
+        ["completedDate", "Data da conclusão", "date"],
+        ["planId", "Plano atendido (opcional)", "optRef", "plans"],
+        ["km", "Odômetro na execução", "km"],
+      ],
+      (v) => db.complete(id, v.completedDate, v.planId, v.km),
+    );
+    return;
+  }
+  if (act === "km") {
+    modal(
+      "Registrar leitura",
+      [
+        ["km", "Odômetro atual", "number"],
+        ["date", "Data da leitura", "date"],
+      ],
+      async (v) => {
+        const r = item("assets", id)!;
+        if (v.km < r.km || v.date < r.date)
+          throw Error("Leitura ou data anterior à registrada.");
+        await db.edit("assets", id, v);
+      },
+    );
+    return;
+  }
+  if (act === "newOS") {
+    add("orders", { assetId: id });
+    return;
+  }
+  if (act === "edit") {
+    const r = item(page, id)!;
+    const fields = forms[page].filter(([key]) =>
+      page === "assets"
+        ? [
+            "status",
+            "year",
+            "chassis",
+            "entryDate",
+            "notes",
+            "model",
+            "fleet",
+          ].includes(key)
+        : ![
+            "sku",
+            "unit",
+            "plate",
+            "km",
+            "date",
+            "model",
+            "fleet",
+            "type",
+          ].includes(key),
+    );
+    modal("Editar cadastro", fields, (v) => db.edit(page, id, v), r);
+  }
+}
+function table(headers: string[], lines: (string | number)[][]) {
+  return (
+    '<div class="scroll"><table><thead><tr>' +
+    headers.map((h) => '<th scope="col">' + e(h) + "</th>").join("") +
+    "</tr></thead><tbody>" +
+    lines
+      .map(
+        (line) =>
+          "<tr>" + line.map((v) => "<td>" + v + "</td>").join("") + "</tr>",
+      )
+      .join("") +
+    "</tbody></table></div>" +
+    (!lines.length ? '<p class="muted">Nenhum registro encontrado.</p>' : "")
+  );
+}
+function panel(title: string, body: string) {
+  return (
+    '<section class="panel"><h2>' + e(title) + "</h2>" + body + "</section>"
+  );
+}
+function plan(r: Row) {
+  const a = item("assets", r.assetId),
+    p = due(r.date, r.days, r.km, r.intervalKm, a?.km ?? -1);
+  if (
+    p.status === "Programado" &&
+    r.intervalKm &&
+    (!a?.date || Date.parse(today()) - Date.parse(a.date) > 30 * 86400000)
+  )
+    p.status = "Odômetro desatualizado";
+  if (
+    p.status === "Programado" &&
+    p.end &&
+    Date.parse(p.end) - Date.parse(today()) <= 30 * 86400000
+  )
+    p.status = "Na janela de 30 dias";
+  return p;
+}
+function overview() {
+  const start = sessionStorage.start || today().slice(0, 7) + "-01",
+    end = sessionStorage.end || today();
+  const inside = (d: string) => d >= start && d <= end;
+  const closed = rows("orders").filter(
+      (r) => r.status === "concluida" && inside(r.completedDate),
+    ),
+    cost = closed.reduce(
+      (s, r) => s + r.materials + r.labor + (r.directCost || 0),
+      0,
+    );
+  const bought = rows("purchases").filter((r) => inside(r.date)),
+    paid = rows("payments").filter((r) => inside(r.date));
+  const overdue = rows("plans").filter((r) => plan(r).status === "Devido");
+  const stock = (id: string) =>
+    rows("lots")
+      .filter((r) => r.partId === id)
+      .reduce((s, r) => s + r.balance, 0);
+  const low = rows("parts").filter((r) => stock(r.id) < r.minimum);
+  const metrics: [string, unknown, string][] = [
+    [
+      "Ativos em operação",
+      rows("assets").filter((r) => r.status === "ativo").length,
+      "frota",
+    ],
+    [
+      "OS em aberto",
+      rows("orders").filter((r) => isOpen(r.status)).length,
+      "manutencoes",
+    ],
+    [
+      "Em manutenção",
+      rows("assets").filter((r) => r.status === "em_manutencao").length,
+      "frota",
+    ],
+    ["Preventivas devidas", overdue.length, "agenda"],
+    ["Peças abaixo do mínimo", low.length, "pecas"],
+  ];
+  if (allowed("reports"))
+    metrics.push(
+      [
+        "Pedidos no período",
+        money(bought.reduce((s, r) => s + purchaseValue(r), 0)),
+        "compras",
+      ],
+      ["Custo de OS concluídas", money(cost), "manutencoes"],
+      [
+        "Pagamentos no período",
+        money(
+          paid.reduce((s, r) => s + r.amount, 0) -
+            rows("refunds")
+              .filter((r) => inside(r.date))
+              .reduce((s, r) => s + r.amount, 0),
+        ),
+        "pagamentos",
+      ],
+    );
+  const chosen = (name: string) =>
+    page === "reports" ? sessionStorage.getItem("report-" + name) || "" : "";
+  const filters = ["assets", "suppliers", "parts"]
+    .map(
+      (k) =>
+        "<label>" +
+        titles[k] +
+        '<select data-filter="' +
+        k +
+        '"><option value="">Todos</option>' +
+        rows(k)
+          .map(
+            (r) =>
+              '<option value="' +
+              e(r.id) +
+              '" ' +
+              (chosen(k) === r.id ? "selected" : "") +
+              ">" +
+              e(label(k, r.id)) +
+              "</option>",
+          )
+          .join("") +
+        "</select></label>",
+    )
+    .join("");
+  const filteredOrders = closed.filter(
+    (o) => !chosen("assets") || chosen("assets") === o.assetId,
+  );
+  const lineMatches = (p: Row) =>
+    (!chosen("suppliers") || chosen("suppliers") === p.supplierId) &&
+    (!chosen("parts") || chosen("parts") === p.partId);
+  const filteredBuys = bought.filter(lineMatches);
+  const ranks = new Map<string, number>();
+  for (const r of filteredBuys)
+    ranks.set(r.supplierId, (ranks.get(r.supplierId) || 0) + purchaseValue(r));
+  const counts = new Map<string, { events: number; qty: number }>();
+  for (const r of rows("movements").filter(
+    (r) => r.kind === "consumo" && inside(r.date),
+  )) {
+    const l = item("lots", r.lotId),
+      p = l && item("purchases", l.purchaseId),
+      o = item("orders", r.orderId);
+    if (
+      !l ||
+      (p && !lineMatches(p)) ||
+      (chosen("assets") && chosen("assets") !== o?.assetId)
+    )
+      continue;
+    const net = r.qty - (r.reversed || 0);
+    if (net <= 0) continue;
+    const n = counts.get(l.partId) || { events: 0, qty: 0 };
+    n.events++;
+    n.qty += net;
+    counts.set(l.partId, n);
+  }
+  const assetCosts = new Map<string, number>();
+  for (const o of filteredOrders)
+    assetCosts.set(
+      o.assetId,
+      (assetCosts.get(o.assetId) || 0) +
+        o.materials +
+        o.labor +
+        (o.directCost || 0),
+    );
+  const lastMonth = new Date(end + "T12:00:00Z");
+  lastMonth.setUTCDate(1);
+  const months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(lastMonth);
+    d.setUTCMonth(d.getUTCMonth() - 5 + i);
+    const month = d.toISOString().slice(0, 7);
+    return [
+      month,
+      rows("orders")
+        .filter(
+          (o) =>
+            o.completedDate?.startsWith(month) &&
+            (!chosen("assets") || chosen("assets") === o.assetId),
+        )
+        .reduce((v, o) => v + o.materials + o.labor + (o.directCost || 0), 0),
+    ] as const;
+  });
+  const max = Math.max(1, ...months.map((m) => m[1]));
+  const history = panel(
+    "Custo de manutenção · últimos seis meses",
+    table(
+      ["Mês de conclusão", "Custo", "Distribuição"],
+      months.map(([m, v]) => [
+        m.split("-").reverse().join("/"),
+        money(v),
+        '<div class="bar" style="width:' +
+          Math.round((v / max) * 100) +
+          '%"></div>',
+      ]),
+    ),
+  );
+  const received = new Map<string, number>();
+  for (const m of rows("movements").filter(
+    (m) =>
+      inside(m.date) && ["entrada", "devolucao_fornecedor"].includes(m.kind),
+  )) {
+    const p = item("purchases", m.purchaseId);
+    if (!p || !lineMatches(p)) continue;
+    const k =
+      label("suppliers", p.supplierId) +
+      " · " +
+      (item("parts", p.partId)?.unit || "");
+    received.set(
+      k,
+      (received.get(k) || 0) + (m.kind === "entrada" ? m.qty : -m.qty),
+    );
+  }
+  const breakdown =
+    history +
+    panel(
+      "Custo por ativo no período",
+      table(
+        ["Ativo", "Custo de OS concluídas"],
+        [...assetCosts].map(([id, v]) => [e(label("assets", id)), money(v)]),
+      ),
+    ) +
+    panel(
+      "Recebimento líquido por fornecedor e unidade",
+      table(
+        ["Fornecedor · unidade", "Quantidade"],
+        [...received].map(([k, n]) => [e(k), n]),
+      ),
+    ) +
+    panel(
+      "Peças sem aplicação no período",
+      table(
+        ["SKU", "Peça"],
+        rows("parts")
+          .filter(
+            (p) =>
+              !counts.has(p.id) &&
+              (!chosen("parts") || p.id === chosen("parts")),
+          )
+          .map((p) => [e(p.sku), e(p.name)]),
+      ),
+    );
+  return (
+    '<div class="filters"><label>Período<select id="preset"><option value="">Personalizado</option><option value="month">Mês atual</option><option value="previous">Mês anterior</option><option value="90">Últimos 90 dias</option><option value="year">Ano atual</option></select></label><label>De<input id="start" type="date" value="' +
+    e(start) +
+    '"></label><label>Até<input id="end" type="date" value="' +
+    e(end) +
+    '"></label><button id="period">Aplicar período</button></div><div class="metrics">' +
+    metrics
+      .map(
+        ([k, v, route]) =>
+          '<a class="card" href="#/' +
+          route +
+          "?q=" +
+          encodeURIComponent(
+            k === "Ativos em operação"
+              ? "ativo"
+              : k === "Em manutenção"
+                ? "em manutencao"
+                : "",
+          ) +
+          "&f=" +
+          encodeURIComponent(k) +
+          '">' +
+          k +
+          "<strong>" +
+          e(v) +
+          "</strong></a>",
+      )
+      .join("") +
+    "</div>" +
+    panel(
+      "Fila de atenção",
+      table(
+        ["Origem", "Pendência"],
+        [
+          ...overdue.map((r) => [
+            e(label("assets", r.assetId)),
+            e(display(r.type)) + " · devido",
+          ]),
+          ...rows("orders")
+            .filter(
+              (r) =>
+                isOpen(r.status) &&
+                r.scheduledDate &&
+                r.scheduledDate < today(),
+            )
+            .map((r) => [
+              e(label("orders", r.id)),
+              "OS atrasada · " + fmtDate(r.scheduledDate),
+            ]),
+          ...rows("warranties")
+            .filter((r) => warrantyState(r.endDate).startsWith("A vencer"))
+            .map((r) => [
+              e(r.issuer),
+              "Garantia · " + warrantyState(r.endDate),
+            ]),
+          ...low.map((r) => [
+            e(r.name),
+            "Saldo " + stock(r.id) + " / mínimo " + r.minimum,
+          ]),
+          ...rows("purchases")
+            .filter((r) => r.received < r.qty)
+            .map((r) => [
+              e(label("purchases", r.id)),
+              "A receber · " + (r.qty - r.received),
+            ]),
+        ],
+      ),
+    ) +
+    (page === "reports" ? '<div class="filters">' + filters + "</div>" : "") +
+    panel(
+      "Peças aplicadas no período",
+      table(
+        ["Peça", "Aplicações", "Quantidade", "Unidade"],
+        [...counts]
+          .sort((a, b) => b[1].events - a[1].events)
+          .map(([id, n]) => [
+            e(label("parts", id)),
+            n.events,
+            n.qty,
+            e(item("parts", id)?.unit),
+          ]),
+      ),
+    ) +
+    (allowed("reports")
+      ? panel(
+          "Fornecedores por valor de pedidos",
+          table(
+            ["Fornecedor", "Total no período"],
+            [...ranks]
+              .sort((a, b) => b[1] - a[1])
+              .map(([id, n]) => [e(label("suppliers", id)), money(n)]),
+          ),
+        ) + (page === "reports" ? breakdown : history)
+      : "")
+  );
+}
+function cell(r: Row, [key, , type, option]: Field) {
+  const v = r[key];
+  if (type.includes("Ref") || type === "ref") return e(label(option!, v));
+  if (type === "date" || type === "optionalDate") return fmtDate(v);
+  if (type === "money") return money(v);
+  if (type === "km" && v < 0) return "Não informado";
+  return e(display(v) || "—");
+}
+function assetDetails() {
+  const r = item("assets", asset);
+  if (!r) return "<p>Ativo não encontrado.</p>";
+  const orders = rows("orders")
+    .filter((x) => x.assetId === asset)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const ps = rows("plans").filter((x) => x.assetId === asset);
+  const parts = rows("movements").filter(
+    (x) => x.kind === "consumo" && orders.some((o) => o.id === x.orderId),
+  );
+  return (
+    '<a href="#/frota">← Frota</a><h1>' +
+    e(r.plate) +
+    "</h1><p>" +
+    e(r.model) +
+    " · " +
+    e(display(r.status)) +
+    " · " +
+    (r.km < 0 ? "Odômetro não informado" : r.km + " km") +
+    '</p><div class="actions">' +
+    (can("orders") ? button("newOS", asset, "Abrir OS") : "") +
+    (["admin", "gerente", "mecanico"].includes(db.role)
+      ? button("km", asset, "Registrar quilometragem")
+      : "") +
+    "</div>" +
+    panel(
+      "Cadastro do ativo",
+      table(
+        ["Campo", "Valor"],
+        forms.assets.map((f) => [e(f[1]), cell(r, f)]),
+      ),
+    ) +
+    panel(
+      "Histórico de serviços",
+      table(
+        ["Abertura", "Serviço", "Local", "Executor", "Situação", "Custo"],
+        orders.map((o) => [
+          fmtDate(o.date),
+          e(o.description),
+          e(o.location),
+          e(o.executor),
+          display(o.status),
+          money(o.materials + o.labor + (o.directCost || 0)),
+        ]),
+      ),
+    ) +
+    panel(
+      "Planos preventivos",
+      table(
+        ["Plano", "Última execução", "Próxima data", "Próximo km"],
+        ps.map((p) => [
+          e(display(p.type)),
+          fmtDate(p.date),
+          fmtDate(plan(p).end),
+          plan(p).target < 0 ? "—" : plan(p).target,
+        ]),
+      ),
+    ) +
+    panel(
+      "Peças aplicadas",
+      table(
+        ["Data", "Peça", "Lote", "Quantidade"],
+        parts.map((m) => [
+          fmtDate(m.date),
+          e(label("parts", item("lots", m.lotId)?.partId)),
+          e(m.lotId),
+          m.qty,
+        ]),
+      ),
+    ) +
+    panel(
+      "Garantias do ativo",
+      table(
+        ["Emitente", "Cobertura", "Término"],
+        rows("warranties")
+          .filter((w) => w.assetId === asset)
+          .map((w) => [e(w.issuer), e(w.coverage), fmtDate(w.endDate)]),
+      ),
+    )
+  );
+}
+function inventoryMoves() {
+  return panel(
+    "Movimentações",
+    table(
+      ["Data", "Operação", "Lote", "Quantidade", "OS", "Ações"],
+      [...rows("movements")]
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .map((m) => [
+          fmtDate(m.date),
+          e(display(m.kind)),
+          e(m.lotId),
+          m.qty,
+          e(m.orderId || "—"),
+          ((m.kind === "entrada" && can("purchases")) ||
+            (m.kind === "consumo" && can("orders"))) &&
+          m.qty > (m.reversed || 0)
+            ? button("reverse", m.id, "Devolver")
+            : "",
+        ]),
+    ),
+  );
+}
+function grid() {
+  const f: Field[] = forms[page] || [
+    ["id", "Lote", "text"],
+    ["partId", "Peça", "ref", "parts"],
+    ["date", "Entrada", "date"],
+    ["received", "Recebido", "number"],
+    ["balance", "Saldo físico", "number"],
+    ["unitCost", "Custo unitário", "money"],
+  ];
+  const term = (sessionStorage.getItem("q-" + page) || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("pt-BR");
+  const visible = f.filter(
+    ([k]) =>
+      ![
+        "year",
+        "chassis",
+        "entryDate",
+        "notes",
+        "manufacturerCode",
+        "compatibility",
+        "description",
+        "address",
+        "taxId",
+        "discount",
+        "freight",
+      ].includes(k) ||
+      (page === "orders" && k === "description"),
+  );
+  const filter = new URLSearchParams(location.hash.split("?")[1] || "").get(
+    "f",
+  );
+  const subset = rows(page).filter((r) => {
+    if (filter === "Ativos em operação") return r.status === "ativo";
+    if (filter === "Em manutenção") return r.status === "em_manutencao";
+    if (filter === "OS em aberto") return isOpen(r.status);
+    if (filter === "Preventivas devidas") return plan(r).status === "Devido";
+    if (filter === "Peças abaixo do mínimo")
+      return (
+        rows("lots")
+          .filter((l) => l.partId === r.id)
+          .reduce((s, l) => s + l.balance, 0) < r.minimum
+      );
+    if (
+      [
+        "Pedidos no período",
+        "Pagamentos no período",
+        "Custo de OS concluídas",
+      ].includes(filter || "")
+    ) {
+      const date =
+        filter === "Custo de OS concluídas" ? r.completedDate : r.date;
+      return (
+        date >= (sessionStorage.start || today().slice(0, 7) + "-01") &&
+        date <= (sessionStorage.end || today())
+      );
+    }
+    return true;
+  });
+  const data = subset
+    .filter((r) =>
+      [r.id, ...f.map((field) => cell(r, field))]
+        .join(" ")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLocaleLowerCase("pt-BR")
+        .includes(term),
+    )
+    .sort(
+      (a, b) =>
+        String(a[sortKey] ?? a.date ?? a.id).localeCompare(
+          String(b[sortKey] ?? b.date ?? b.id),
+          "pt-BR",
+          { numeric: true },
+        ) * (reverse ? -1 : 1),
+    );
+  offset = Math.min(
+    offset,
+    Math.max(0, Math.floor((data.length - 1) / 25) * 25),
+  );
+  const extras: Record<string, string[]> = {
+    lots: ["Reservado", "Livre"],
+    purchases: ["Pedido", "Recebido / pedido", "Total líquido"],
+    orders: ["Situação", "Peças de estoque", "Peças da oficina"],
+    plans: ["Próxima data", "Próximo km", "Situação"],
+    warranties: ["Situação"],
+  };
+  const lines = data.slice(offset, offset + 25).map((r) => {
+    const cells = visible.map((field) => cell(r, field));
+    const buttons = [];
+    if (page === "purchases") {
+      cells.push(
+        e((r.orderRef || r.id).slice(0, 8)),
+        r.received + " / " + r.qty,
+        money(purchaseValue(r)),
+      );
+      if (can(page) && r.received < r.qty)
+        buttons.push(button("receive", r.id, "Receber"));
+    }
+    if (page === "orders") {
+      cells.push(
+        e(display(r.status)),
+        money(r.materials),
+        money(r.directCost || 0),
+      );
+      if (
+        ["admin", "gerente", "mecanico"].includes(db.role) &&
+        isOpen(r.status)
+      )
+        buttons.push(
+          button("external", r.id, "Peça da oficina"),
+          button("close", r.id, "Concluir"),
+        );
+      if (can("orders") && isOpen(r.status)) {
+        if (r.status !== "em_execucao")
+          buttons.push(button("start", r.id, "Iniciar"));
+        if (!r.lastMove && !r.lastExternalId)
+          buttons.push(button("cancelOS", r.id, "Cancelar"));
+      }
+    }
+    if (page === "plans") {
+      const p = plan(r);
+      cells.push(
+        fmtDate(p.end),
+        p.target < 0 ? "—" : String(p.target),
+        p.status,
+      );
+    }
+    if (page === "lots")
+      cells.push(
+        String(r.reserved || 0),
+        String(r.balance - (r.reserved || 0)),
+      );
+    if (page === "warranties") cells.push(warrantyState(r.endDate));
+    if (page === "assets") buttons.push(button("detail", r.id, "Ficha"));
+    if (["purchases", "orders", "lots"].includes(page))
+      buttons.push(button("inspect", r.id, "Detalhes"));
+    if (["assets", "parts", "suppliers"].includes(page) && can(page))
+      buttons.push(button("edit", r.id, "Editar"));
+    if (page === "lots" && db.role === "admin")
+      buttons.push(button("adjust", r.id, "Ajustar"));
+    if (
+      page === "lots" &&
+      r.balance > (r.reserved || 0) &&
+      ["admin", "gerente", "comprador"].includes(db.role)
+    )
+      buttons.push(button("reserve", r.id, "Reservar"));
+    if (page === "payments" && can("payments") && r.amount > (r.refunded || 0))
+      buttons.push(button("refund", r.id, "Reembolsar"));
+    if (page === "warranties" && can("warranties"))
+      buttons.push(button("claim", r.id, "Reclamar"));
+    if (
+      page === "lots" &&
+      r.balance > (r.reserved || 0) &&
+      ["admin", "gerente", "mecanico"].includes(db.role)
+    )
+      buttons.push(button("consume", r.id, "Aplicar em OS"));
+    return [...cells, buttons.join(" ")];
+  });
+  return (
+    table(
+      [...visible.map((x) => x[1]), ...(extras[page] || []), "Ações"],
+      lines,
+    ) +
+    '<div class="pager"><button id="prev" ' +
+    (!offset ? "disabled" : "") +
+    ">Anterior</button><small>" +
+    (data.length ? offset + 1 : 0) +
+    "–" +
+    Math.min(data.length, offset + 25) +
+    " de " +
+    data.length +
+    '</small><button id="next" ' +
+    (offset + 25 >= data.length ? "disabled" : "") +
+    ">Próxima</button></div>"
+  );
+}
+function warrantyState(end: string) {
+  if (!end) return "Não informada";
+  const a = rows("settings")[0] || { nearDays: 30, midDays: 15, urgentDays: 7 };
+  const n = (Date.parse(end) - Date.parse(today())) / 86400000;
+  return n < 0
+    ? "Vencida"
+    : n <= a.nearDays
+      ? "A vencer · " +
+        n +
+        " dias" +
+        (n <= a.urgentDays ? " · urgente" : n <= a.midDays ? " · atenção" : "")
+      : "Vigente";
+}
+function download(filename: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function reportFile(csv: boolean) {
+  const data = [...document.querySelectorAll("main section")].map((p) => ({
+    titulo: p.querySelector("h2")?.textContent,
+    linhas: [...p.querySelectorAll("tr")].map((r) =>
+      [...r.cells].map((c) => c.textContent || ""),
+    ),
+  }));
+  data.unshift({
+    titulo: "Indicadores",
+    linhas: [
+      [
+        "Período",
+        sessionStorage.start || today().slice(0, 7) + "-01",
+        sessionStorage.end || today(),
+      ],
+      ...[...document.querySelectorAll(".card")].map((c) => [
+        c.firstChild?.textContent || "",
+        c.querySelector("strong")?.textContent || "",
+      ]),
+    ],
+  });
+  const quote = (v: string) =>
+    '"' + (/^[=+@-]/.test(v) ? "'" : "") + v.replaceAll('"', '""') + '"';
+  download(
+    "relatorio-" + today() + (csv ? ".csv" : ".json"),
+    csv
+      ? "\uFEFF" +
+          data
+            .map((s) =>
+              [
+                s.titulo,
+                ...s.linhas.map((line) => line.map(quote).join(";")),
+              ].join("\r\n"),
+            )
+            .join("\r\n\r\n")
+      : JSON.stringify(data, null, 2),
+    csv ? "text/csv" : "application/json",
+  );
+}
+function render() {
+  const main = $("main");
+  if (asset) {
+    main.innerHTML = assetDetails();
+    return;
+  }
+  const head =
+    '<span class="eyebrow">Central de operações</span><div class="toolbar"><h1>' +
+    titles[page] +
+    "</h1>" +
+    (forms[page] && can(page)
+      ? '<button id="add">+ Novo registro</button>'
+      : "") +
+    "</div>";
+  if (["dashboard", "reports"].includes(page)) {
+    main.innerHTML =
+      head +
+      overview() +
+      (page === "reports"
+        ? '<div class="actions"><button id="csv">Exportar CSV</button><button id="json">Exportar JSON</button></div>'
+        : "");
+    document.querySelectorAll<HTMLSelectElement>("[data-filter]").forEach(
+      (f) =>
+        (f.onchange = () => {
+          sessionStorage.setItem("report-" + f.dataset.filter, f.value);
+          render();
+        }),
+    );
+    $("#preset").onchange = (ev) => {
+      const p = (ev.target as HTMLSelectElement).value;
+      if (!p) return;
+      let end = today(),
+        start = end.slice(0, 7) + "-01";
+      const d = new Date(start + "T12:00:00Z");
+      if (p === "previous") {
+        d.setUTCDate(0);
+        end = d.toISOString().slice(0, 10);
+        start = end.slice(0, 7) + "-01";
+      }
+      if (p === "90") {
+        const n = new Date(end + "T12:00:00Z");
+        n.setUTCDate(n.getUTCDate() - 89);
+        start = n.toISOString().slice(0, 10);
+      }
+      if (p === "year") start = end.slice(0, 4) + "-01-01";
+      sessionStorage.start = start;
+      sessionStorage.end = end;
+      load();
+    };
+    $("#period").onclick = () => {
+      const a = ($("#start") as HTMLInputElement).value,
+        b = ($("#end") as HTMLInputElement).value;
+      if (a && b && a <= b) {
+        sessionStorage.start = a;
+        sessionStorage.end = b;
+        load();
+      } else alert("Informe um intervalo válido.");
+    };
+    if (page === "reports") {
+      $("#csv").onclick = () => reportFile(true);
+      $("#json").onclick = () => reportFile(false);
+    }
+    return;
+  }
+  if (page === "settings") {
+    main.innerHTML =
+      head +
+      panel(
+        "Acesso da equipe",
+        "<p>Empresa <b>" +
+          e(db.org) +
+          "</b> · Perfil <b>" +
+          e(db.role) +
+          "</b></p><p>O administrador provisiona usuários e perfis pelo console Firebase.</p>",
+      ) +
+      (db.role === "admin"
+        ? panel(
+            "Cópia de segurança",
+            '<p>Exporta os registros operacionais da empresa. Guarde o arquivo em local protegido.</p><button id="backup">Exportar dados JSON</button><p id="backupStatus" role="status"></p>',
+          )
+        : "");
+    if (db.role === "admin") {
+      main.insertAdjacentHTML(
+        "beforeend",
+        panel(
+          "Janelas de alerta",
+          '<p>Antecedência em dias para vencimentos de garantia.</p><button id="alerts">Configurar prazos</button>',
+        ),
+      );
+      $("#alerts").onclick = () =>
+        modal(
+          "Faixas de vencimento",
+          [
+            ["nearDays", "Aviso inicial", "positive"],
+            ["midDays", "Atenção", "positive"],
+            ["urgentDays", "Urgente", "positive"],
+          ],
+          (v) => controls.saveAlerts(v.nearDays, v.midDays, v.urgentDays),
+          rows("settings")[0] || { nearDays: 30, midDays: 15, urgentDays: 7 },
+        );
+    }
+    if (db.role === "admin")
+      $("#backup").onclick = async () => {
+        try {
+          $("#backupStatus").textContent = "Lendo registros…";
+          const data = Object.fromEntries(
+            await Promise.all(
+              collections.map(async (k) => [k, await db.list(k)]),
+            ),
+          );
+          download(
+            "patio-" + db.org + "-" + today() + ".json",
+            JSON.stringify({
+              version: 1,
+              project: db.settings.VITE_FIREBASE_PROJECT_ID,
+              org: db.org,
+              exportedAt: new Date().toISOString(),
+              data,
+            }),
+            "application/json",
+          );
+          $("#backupStatus").textContent = "Cópia exportada.";
+        } catch (x) {
+          $("#backupStatus").textContent = err(x);
+        }
+      };
+    return;
+  }
+  main.innerHTML =
+    head +
+    (location.hash.includes("&f=")
+      ? "<p>Filtro do painel · " +
+        e(new URLSearchParams(location.hash.split("?")[1]).get("f")) +
+        ' <a href="#/' +
+        routes[page] +
+        '?q=">Limpar</a></p>'
+      : "") +
+    '<section class="panel"><div class="filters"><label>Pesquisar<input id="search" type="search" value="' +
+    e(sessionStorage.getItem("q-" + page) || "") +
+    '" placeholder="Buscar nos registros"></label><label>Ordenar por<select id="sort">' +
+    (
+      forms[page] || [
+        ["date", "Entrada"],
+        ["balance", "Saldo"],
+      ]
+    )
+      .map((f) => '<option value="' + f[0] + '">' + f[1] + "</option>")
+      .join("") +
+    '</select></label><button class="link" id="direction">Inverter ordem</button></div><div id="grid"></div></section>' +
+    (page === "lots" ? inventoryMoves() : "") +
+    (page === "warranties" && allowed("purchases")
+      ? panel(
+          "Garantias de compra",
+          table(
+            ["Peça", "Marca", "Nota fiscal", "Término", "Situação"],
+            rows("purchases")
+              .filter((p) => p.received > 0)
+              .map((p) => [
+                e(label("parts", p.partId)),
+                e(p.brand),
+                e(p.invoice),
+                fmtDate(p.warranty),
+                warrantyState(p.warranty) +
+                  (p.warranty && can("warranties")
+                    ? " " + button("claimPurchase", p.id, "Reclamar")
+                    : ""),
+              ]),
+          ),
+        )
+      : "");
+  if (page === "assets" && db.role === "admin") {
+    const btn = document.createElement("button");
+    btn.textContent = "Importar CSV";
+    btn.onclick = importDialog;
+    $(".toolbar").append(btn);
+  }
+  if (page === "lots") {
+    main.insertAdjacentHTML(
+      "beforeend",
+      panel(
+        "Reservas por OS",
+        table(
+          ["OS", "Lote", "Reservado", "Restante", "Ações"],
+          rows("reservations")
+            .filter((r) => r.remaining > 0)
+            .map((r) => [
+              e(label("orders", r.orderId)),
+              e(r.lotId),
+              r.qty,
+              r.remaining,
+              (["admin", "comprador", "gerente"].includes(db.role)
+                ? button("release", r.id, "Liberar")
+                : "") +
+                (["admin", "gerente", "mecanico"].includes(db.role)
+                  ? button("applyReserved", r.id, "Aplicar reserva")
+                  : ""),
+            ]),
+        ),
+      ),
+    );
+    if (allowed("inventoryControls"))
+      main.insertAdjacentHTML(
+        "beforeend",
+        panel(
+          "Histórico de ajustes e reservas",
+          table(
+            ["Data", "Operação", "Lote", "Quantidade", "Motivo"],
+            rows("inventoryControls").map((r) => [
+              fmtDate(r.date),
+              e(display(r.kind)),
+              e(r.lotId),
+              r.qty,
+              e(r.reason),
+            ]),
+          ),
+        ),
+      );
+  }
+  if (page === "warranties" && allowed("warrantyClaims"))
+    main.insertAdjacentHTML(
+      "beforeend",
+      panel(
+        "Reclamações",
+        table(
+          ["Data", "Origem", "Motivo", "Situação", "Resultado", "Ação"],
+          rows("warrantyClaims").map((r) => [
+            fmtDate(r.date),
+            e(r.warrantyId),
+            e(r.reason),
+            e(r.status),
+            e(r.resolution),
+            r.status === "aberta" && can("orders")
+              ? button("closeClaim", r.id, "Encerrar")
+              : "",
+          ]),
+        ),
+      ),
+    );
+  if (page === "payments")
+    main.insertAdjacentHTML(
+      "beforeend",
+      panel(
+        "Reembolsos efetivados",
+        table(
+          ["Data", "Pagamento", "Valor", "Motivo"],
+          rows("refunds").map((r) => [
+            fmtDate(r.date),
+            e(r.paymentId),
+            money(r.amount),
+            e(r.reason),
+          ]),
+        ),
+      ),
+    );
+  if (can(page) && forms[page]) $("#add").onclick = () => add(page);
+  const s = $("#sort") as HTMLSelectElement;
+  if (page === "lots") s.value = "date";
+  sortKey = s.value;
+  const draw = () => {
+    $("#grid").innerHTML = grid();
+    $("#prev").onclick = () => {
+      offset -= 25;
+      draw();
+    };
+    $("#next").onclick = () => {
+      offset += 25;
+      draw();
+    };
+  };
+  $("#search").oninput = (ev) => {
+    sessionStorage.setItem("q-" + page, (ev.target as HTMLInputElement).value);
+    offset = 0;
+    draw();
+  };
+  s.onchange = () => {
+    sortKey = s.value;
+    draw();
+  };
+  $("#direction").onclick = () => {
+    reverse = !reverse;
+    draw();
+  };
+  draw();
+}
+document.addEventListener("click", (ev) => {
+  const b = (ev.target as HTMLElement).closest<HTMLElement>("[data-act]");
+  if (b) action(b.dataset.act!, b.dataset.id!);
+});
+window.addEventListener("hashchange", () => {
+  offset = 0;
+  load();
+});
+db.observe(gate);
+function importDialog() {
+  const d = document.createElement("dialog");
+  document.body.append(d);
+  d.innerHTML =
+    '<h2>Importar frota</h2><p>Use até 50 linhas por arquivo, separadas por ponto e vírgula. Deixe km vazio quando inaplicável.</p><button class="link" id="model">Baixar modelo CSV</button><label>Arquivo CSV<input type="file" accept=".csv,text/csv"></label><div id="preview" role="status"></div><div class="actions"><button disabled id="apply">Importar ativos</button><button class="link" id="cancel">Fechar</button></div>';
+  d.onclose = () => d.remove();
+  d.showModal();
+  let data: ReturnType<typeof parseFleet> = [];
+  const btn = d.querySelector<HTMLButtonElement>("#apply")!;
+  $("#model").onclick = () =>
+    download(
+      "modelo-frota.csv",
+      fleetHeader +
+        "\nABC1D23;caminhao;Modelo exemplo;01;100000;" +
+        today() +
+        ";ativo",
+      "text/csv",
+    );
+  const input = d.querySelector("input")!;
+  input.onchange = async () => {
+    btn.disabled = true;
+    try {
+      data = parseFleet(await input.files![0].text());
+      if (data.some((r) => item("assets", r.plate)))
+        throw Error("Arquivo contém placa já cadastrada.");
+      $("#preview").innerHTML = table(
+        ["Placa", "Modelo", "Tipo"],
+        data.map((r) => [e(r.plate), e(r.model), e(r.type)]),
+      );
+      btn.disabled = false;
+    } catch (x) {
+      $("#preview").textContent = err(x);
+    }
+  };
+  $("#cancel").onclick = () => d.close();
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await db.importFleet(data);
+      d.close();
+      await load();
+    } catch (x) {
+      $("#preview").textContent = err(x);
+      btn.disabled = false;
+    }
+  };
+}
+function purchaseDialog() {
+  const d = document.createElement("dialog");
+  document.body.append(d);
+  const shared = forms.purchases.filter(([k]) =>
+    ["supplierId", "invoice", "date"].includes(k),
+  );
+  const lineFields: Field[] = [
+    ...forms.purchases.filter(([k]) => !shared.some((f) => f[0] === k)),
+    ["discount", "Desconto da linha (R$)", "money"],
+    ["freight", "Frete da linha (R$)", "money"],
+  ];
+  d.innerHTML =
+    '<h2>Novo pedido de compra</h2><form><div class="fields">' +
+    shared.map((f) => fieldHTML(f)).join("") +
+    '</div><div id="lines"></div><button class="link" type="button" id="another">+ Adicionar item</button><p id="total"></p><p class="error" role="alert"></p><div class="actions"><button>Registrar pedido</button><button class="link" type="button" id="back">Voltar</button></div></form>';
+  const f = d.querySelector("form")!,
+    lines = d.querySelector("#lines")!;
+  let dirty = false,
+    busy = false;
+  const values = (el: Element, fields: Field[]) =>
+    Object.fromEntries(
+      fields.map(([k, , type]) => {
+        const s = el
+          .querySelector<HTMLInputElement>("[name=" + k + "]")!
+          .value.trim();
+        return [
+          k,
+          type === "money"
+            ? Math.round(Number(s) * 100)
+            : type === "positive"
+              ? Number(s)
+              : s,
+        ];
+      }),
+    );
+  const getLines = () =>
+    [...lines.children].map((el) => values(el, lineFields));
+  const total = () => {
+    $("#total").textContent =
+      "Total do pedido · " +
+      money(getLines().reduce((v, row) => v + purchaseValue(row), 0));
+  };
+  function newLine() {
+    if (lines.children.length >= 25) return;
+    const el = document.createElement("fieldset");
+    el.innerHTML =
+      '<legend>Item do pedido</legend><div class="fields">' +
+      lineFields.map((f) => fieldHTML(f)).join("") +
+      '</div><button type="button" class="link">Remover item</button>';
+    el.querySelector("button")!.onclick = () => {
+      if (lines.children.length > 1) {
+        dirty = true;
+        el.remove();
+        total();
+      }
+    };
+    lines.append(el);
+    total();
+  }
+  newLine();
+  d.showModal();
+  $("#another").onclick = () => {
+    dirty = true;
+    newLine();
+  };
+  f.oninput = () => {
+    dirty = true;
+    total();
+  };
+  const back = () => {
+    if (!busy && (!dirty || confirm("Descartar pedido em edição?"))) d.close();
+  };
+  $("#back").onclick = back;
+  d.oncancel = (ev) => {
+    ev.preventDefault();
+    back();
+  };
+  d.onclose = () => d.remove();
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (busy) return;
+    busy = true;
+    const submit = f.querySelector<HTMLButtonElement>("button:not([type])")!;
+    submit.disabled = true;
+    try {
+      const context = values(f, shared),
+        items = getLines();
+      if (
+        items.some(
+          (r) => Number(r.discount) > Number(r.qty) * Number(r.unitCost),
+        )
+      )
+        throw Error("O desconto supera o valor dos itens da linha.");
+      await db.purchaseLines(
+        items.map((r) => ({
+          ...context,
+          ...r,
+          supplierName: label("suppliers", String(context.supplierId)),
+        })),
+      );
+      d.close();
+      await load();
+    } catch (x) {
+      d.querySelector(".error")!.textContent = err(x);
+    } finally {
+      busy = false;
+      submit.disabled = false;
+    }
+  };
+}
+function inspect(id: string) {
+  const r = item(page, id)!;
+  const d = document.createElement("dialog");
+  document.body.append(d);
+  d.onclose = () => d.remove();
+  let html = "";
+  if (page === "orders") {
+    html =
+      table(
+        ["Campo", "Registro"],
+        forms.orders.map((f) => [e(f[1]), cell(r, f)]),
+      ) +
+      panel(
+        "Peças do estoque",
+        table(
+          ["Data", "Lote", "Quantidade", "Devolvidas"],
+          rows("movements")
+            .filter((m) => m.orderId === id && m.kind === "consumo")
+            .map((m) => [fmtDate(m.date), e(m.lotId), m.qty, m.reversed || 0]),
+        ),
+      ) +
+      panel(
+        "Materiais da oficina",
+        table(
+          ["Peça", "Marca", "Quantidade", "Valor"],
+          rows("externalItems")
+            .filter((x) => x.orderId === id)
+            .map((x) => [
+              e(x.name),
+              e(x.brand),
+              x.qty,
+              money(x.qty * x.unitCost),
+            ]),
+        ),
+      ) +
+      "<p>Custo da OS · <b>" +
+      money(r.materials + r.labor + (r.directCost || 0)) +
+      "</b></p>";
+  } else if (page === "purchases") {
+    const siblings = rows("purchases").filter((x) =>
+      r.orderRef ? x.orderRef === r.orderRef : x.id === id,
+    );
+    html =
+      "<p>" +
+      e(r.supplierName || label("suppliers", r.supplierId)) +
+      " · " +
+      fmtDate(r.date) +
+      " · NF " +
+      e(r.invoice || "—") +
+      "</p>" +
+      table(
+        ["Peça", "Marca", "Pedida", "Recebida", "Desconto", "Frete", "Total"],
+        siblings.map((p) => [
+          e(label("parts", p.partId)),
+          e(p.brand),
+          p.qty,
+          p.received,
+          money(p.discount || 0),
+          money(p.freight || 0),
+          money(purchaseValue(p)),
+        ]),
+      ) +
+      "<p>Total líquido · <b>" +
+      money(siblings.reduce((s, p) => s + purchaseValue(p), 0)) +
+      "</b></p>" +
+      panel(
+        "Entregas",
+        table(
+          ["Data", "Lote", "Recebido"],
+          rows("lots")
+            .filter((l) => siblings.some((p) => p.id === l.purchaseId))
+            .map((l) => [fmtDate(l.date), e(l.id), l.received]),
+        ),
+      ) +
+      panel(
+        "Pagamentos vinculados",
+        table(
+          ["Data", "Valor"],
+          rows("payments")
+            .filter((v) => siblings.some((p) => p.id === v.purchaseId))
+            .map((v) => [fmtDate(v.date), money(v.amount)]),
+        ),
+      );
+  } else {
+    const p = item("purchases", r.purchaseId);
+    html =
+      "<p>" +
+      e(label("parts", r.partId)) +
+      " · " +
+      e(r.id) +
+      "</p>" +
+      table(
+        ["Origem", "Valor"],
+        [
+          ["Compra", e(r.purchaseId)],
+          [
+            "Fornecedor",
+            e(
+              p?.supplierName ||
+                label("suppliers", p?.supplierId) ||
+                "Restrito",
+            ),
+          ],
+          ["Marca", e(p?.brand || "—")],
+          ["Garantia do lote", fmtDate(p?.warranty)],
+          ["Custo unitário", money(r.unitCost)],
+          ["Saldo", r.balance],
+        ],
+      );
+  }
+  d.innerHTML =
+    "<h2>" + e(label(page, id)) + "</h2>" + html + "<button>Fechar</button>";
+  d.querySelector("button")!.onclick = () => d.close();
+  d.showModal();
+}
+function globalSearch() {
+  const d = document.createElement("dialog");
+  document.body.append(d);
+  d.onclose = () => d.remove();
+  d.innerHTML =
+    '<h2>Busca geral</h2><label>Placa, frota, chassi, peça, fornecedor, OS ou nota fiscal<input id="globalTerm" type="search" minlength="2" required></label><div class="actions"><button id="goSearch">Buscar</button><button class="link" id="endSearch">Fechar</button></div><div id="matches" role="status"></div>';
+  d.showModal();
+  $("#endSearch").onclick = () => d.close();
+  const search = async () => {
+    const q = ($("#globalTerm") as HTMLInputElement).value.trim();
+    if (q.length < 2) return;
+    const normalize = (v: string) =>
+      v
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+    $("#matches").textContent = "Buscando…";
+    try {
+      const result = await Promise.all(
+        ["assets", "parts", "suppliers", "orders", "purchases"]
+          .filter(allowed)
+          .map(async (k) => {
+            const data = await db.list(k);
+            return data
+              .filter((r) =>
+                normalize(
+                  [
+                    r.id,
+                    ...Object.entries(r)
+                      .filter(
+                        ([key]) => !["createdBy", "updatedBy"].includes(key),
+                      )
+                      .map(([, v]) => (typeof v === "string" ? v : "")),
+                  ].join(" "),
+                ).includes(normalize(q)),
+              )
+              .slice(0, 25)
+              .map(
+                (r) =>
+                  '<p><a href="#/' +
+                  routes[k] +
+                  (k === "assets"
+                    ? "/" + encodeURIComponent(r.id)
+                    : "?q=" + encodeURIComponent(r.id)) +
+                  '">' +
+                  titles[k] +
+                  " · " +
+                  e(r.plate || r.name || r.invoice || r.description || r.id) +
+                  "</a></p>",
+              )
+              .join("");
+          }),
+      );
+      if (!d.open) return;
+      $("#matches").innerHTML =
+        result.join("") || "<p>Nenhum registro encontrado.</p>";
+      d.querySelectorAll("a").forEach((a) => (a.onclick = () => d.close()));
+    } catch (x) {
+      if (d.open) $("#matches").textContent = err(x);
+    }
+  };
+  $("#goSearch").onclick = search;
+  $("#globalTerm").onkeydown = (ev) => {
+    if (ev.key === "Enter") search();
+  };
+}
