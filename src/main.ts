@@ -7,6 +7,24 @@ import { forms, routes, titles, writeRoles, type Field } from "./catalog";
 import { esc as e, money, today, due, isOpen, purchaseValue } from "./domain";
 type Row = db.Row;
 const app = document.querySelector<HTMLDivElement>("#app")!;
+type InstallPrompt = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> };
+let installPrompt: InstallPrompt | null = null;
+window.addEventListener("beforeinstallprompt", (event) => { event.preventDefault(); installPrompt = event as InstallPrompt; });
+if ("serviceWorker" in navigator) window.addEventListener("load", () => { navigator.serviceWorker.register("./sw.js").catch(() => {}); });
+async function installApp() {
+  if (window.matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone) {
+    alert("O Pátio já está instalado neste aparelho."); return;
+  }
+  if (installPrompt) {
+    const prompt = installPrompt;
+    installPrompt = null;
+    await prompt.prompt();
+    await prompt.userChoice;
+    return;
+  }
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  alert(ios ? "No Safari, toque em Compartilhar e depois em Adicionar à Tela de Início." : "Abra o menu do navegador e escolha Instalar aplicativo ou Adicionar à tela inicial. No computador, procure o ícone de instalação na barra de endereços.");
+}
 const themeButton = document.createElement("button");
 themeButton.type = "button";
 themeButton.className = "theme-toggle";
@@ -1435,10 +1453,12 @@ function render() {
   if (["dashboard", "reports"].includes(page)) {
     main.innerHTML =
       head +
+      (page === "dashboard" ? '<div class="install-area"><button id="installApp" type="button">Instalar aplicativo</button></div>' : '') +
       overview() +
       (page === "reports"
         ? '<div class="actions"><button id="csv">Exportar CSV</button><button id="json">Exportar JSON</button></div>'
         : "");
+    if (page === "dashboard") $("#installApp").onclick = () => { installApp().catch(() => alert("Não foi possível abrir a instalação. Use o menu do navegador para instalar o aplicativo.")); };
     document.querySelectorAll<HTMLSelectElement>("[data-filter]").forEach(
       (f) =>
         (f.onchange = () => {

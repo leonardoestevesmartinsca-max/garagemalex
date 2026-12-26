@@ -391,3 +391,10 @@ html[data-theme="dark"] .error { color: #ffaca5; }
   .filters input { max-width: 100%; }
   .theme-toggle { font-size: 13px; padding: 8px 12px; }
 }
+
+.install-area { margin: 0 0 16px; }
+@media (max-width: 760px) {
+  .metrics { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .metrics .card { width: 100%; min-width: 0; overflow-wrap: anywhere; }
+  .install-area button { width: 100%; }
+}
