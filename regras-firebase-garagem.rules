@@ -1,5 +1,6 @@
 rules_version = '2';
 // Escopo: organizations/{org}. O primeiro administrador é provisionado no console.
+// Contas confirmadas entram automaticamente como mecanico quando nao existe convite.
 // createdAt/updatedAt usam serverTimestamp. Datas operacionais usam AAAA-MM-DD.
 // Os validadores abaixo documentam os campos de cada entidade. Valores monetários
 // são inteiros em centavos; chaves estrangeiras apontam para a mesma organização.
@@ -63,8 +64,10 @@ service cloud.firestore {
       }
       match /members/{uid} {
         function invited(d) {
-          let invite = get(pathFor('invites',d.email)).data;
-          return invite.active == true && invite.email == d.email && invite.role == d.role;
+          let invitePath = pathFor('invites',d.email);
+          return exists(invitePath)
+            ? get(invitePath).data.active == true && get(invitePath).data.email == d.email && get(invitePath).data.role == d.role
+            : d.role == 'mecanico';
         }
         allow create: if request.auth != null && request.auth.uid == uid && request.auth.token.email_verified == true &&
           fields(request.resource.data,['email','role','active']) && created(request.resource.data) &&

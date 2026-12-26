@@ -75,18 +75,19 @@ export async function refreshVerifiedEmail() {
   await reload(auth.currentUser);
   return auth.currentUser.emailVerified;
 }
-async function provisionMemberFromInvite(user: User) {
+async function provisionMember(user: User) {
   if (!db || !user.email || !user.emailVerified) return false;
   const memberRef = ref("members", user.uid);
   const inviteRef = ref("invites", user.email.toLowerCase());
   return runTransaction(db, async (tx) => {
     const currentMember = await tx.get(memberRef);
     if (currentMember.exists()) return currentMember.data().active === true;
-    const invite = (await tx.get(inviteRef)).data();
-    if (!invite || invite.active !== true || invite.email !== user.email!.toLowerCase()) return false;
+    const inviteDoc = await tx.get(inviteRef);
+    const invite = inviteDoc.data();
+    if (inviteDoc.exists() && (invite?.active !== true || invite.email !== user.email!.toLowerCase())) return false;
     tx.set(memberRef, {
       email: user.email!.toLowerCase(),
-      role: invite.role,
+      role: invite?.role || "mecanico",
       active: true,
       ...created(),
     });
@@ -119,7 +120,7 @@ export function observe(callback: (state: string) => void) {
     try {
       let member = (await getDocFromServer(ref("members", user.uid))).data();
       if (!member) {
-        const joined = await provisionMemberFromInvite(user);
+        const joined = await provisionMember(user);
         if (joined) member = (await getDocFromServer(ref("members", user.uid))).data();
       }
       if (auth?.currentUser?.uid !== user.uid) return;
