@@ -8,7 +8,8 @@ import { esc as e, money, today, due, isOpen, purchaseValue } from "./domain";
 type Row = db.Row;
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!;
-let cache: Record<string, Row[]> = {},
+let registering = false,
+  cache: Record<string, Row[]> = {},
   page = "dashboard",
   active = false,
   asset = "",
@@ -69,13 +70,16 @@ function gate(state: string) {
     '<div class="login"><div class="poster">' +
     brand +
     '<div><small>Gestão de garagem</small><h1>Frota e<br>manutenção.</h1></div><small>Central de operações</small></div><div class="loginbox"><span class="eyebrow">Acesso da equipe</span><h1>' +
-    (state === "denied" ? "Acesso indisponível" : "Entrar no Pátio") +
+    (state === "denied" ? "Acesso indisponível" : registering ? "Criar conta" : "Entrar no Pátio") +
     "</h1>" +
     (state === "denied"
-      ? '<p>Verifique a conexão e peça ao administrador para conferir seu vínculo ativo com a empresa.</p><button id="exit">Sair</button>'
-      : '<form class="stack" id="login"><label>E-mail corporativo<input name="email" type="email" autocomplete="username" required></label><label>Senha<input name="password" type="password" autocomplete="current-password" required></label><button ' +
-        (db.ready ? "" : "disabled") +
-        '>Entrar</button><button class="link" id="reset" type="button">Recuperar senha</button></form>') +
+      ? '<p>Se acabou de criar sua conta, peça ao administrador para ativar seu vínculo com a empresa. O acesso aos dados só é liberado após essa aprovação.</p><button id="exit">Sair</button>'
+      : '<form class="stack" id="login"><label>E-mail corporativo<input name="email" type="email" autocomplete="username" required></label><label>Senha<input name="password" type="password" minlength="8" autocomplete="' +
+        (registering ? "new-password" : "current-password") + '" required></label>' +
+        (registering ? '<label>Confirmar senha<input name="confirmPassword" type="password" minlength="8" autocomplete="new-password" required></label>' : '') +
+        '<button ' + (db.ready ? "" : "disabled") + '>' + (registering ? "Criar conta" : "Entrar") + '</button>' +
+        (registering ? '' : '<button class="link" id="reset" type="button">Recuperar senha</button>') +
+        '<button class="link" id="toggleRegister" type="button">' + (registering ? "Já tenho conta. Entrar" : "Criar conta") + '</button></form>') +
     '<div id="notice" role="status">' +
     (!db.ready
       ? "Configure o projeto Firebase conforme o README para habilitar o acesso."
@@ -86,15 +90,27 @@ function gate(state: string) {
     return;
   }
   const f = $("#login") as HTMLFormElement;
+  $("#toggleRegister").onclick = () => { registering = !registering; gate("login"); };
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     try {
-      await db.login(f.email.value, f.password.value);
+      if (registering) {
+        if (f.password.value !== f.confirmPassword.value) {
+          $("#notice").textContent = "As senhas não coincidem.";
+          return;
+        }
+        await db.register(f.email.value, f.password.value);
+        registering = false;
+        await db.logout();
+        gate("denied");
+      } else {
+        await db.login(f.email.value, f.password.value);
+      }
     } catch (x) {
       $("#notice").textContent = err(x);
     }
   };
-  $("#reset").onclick = async () => {
+  if (!registering) $("#reset").onclick = async () => {
     if (!db.ready || !f.email.reportValidity()) return;
     try {
       await db.reset(f.email.value);

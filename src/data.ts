@@ -5,6 +5,7 @@ import {
   getAuth,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   signOut,
 } from "firebase/auth";
@@ -61,6 +62,8 @@ if (
 export const org = settings.VITE_ORG_ID;
 export const login = (email: string, password: string) =>
   signInWithEmailAndPassword(auth!, email, password);
+export const register = (email: string, password: string) =>
+  createUserWithEmailAndPassword(auth!, email, password);
 export const reset = (email: string) => sendPasswordResetEmail(auth!, email);
 export const logout = () => signOut(auth!);
 export let role = "",
