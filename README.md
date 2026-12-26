@@ -4,30 +4,21 @@ Aplicativo web em português para caminhões e carretas, compras, estoque por lo
 
 ## Primeira implantação
 
-1. Descompacte o projeto e envie **o conteúdo da pasta do projeto** para a raiz de um repositório GitHub na branch `main`. Inclua `.github/workflows/deploy.yml`, `.gitignore` e `package-lock.json`. O workflow espera `package.json` na raiz. No GitHub, em **Settings → Pages → Build and deployment**, selecione **GitHub Actions**.
-2. No console do Firebase, crie ou selecione o projeto no **Spark**. Em **Authentication → Sign-in method**, habilite **E-mail/senha**. Em **Firestore Database**, crie o banco **(default)** na edição **Standard**, modo de produção. Escolha conscientemente a região. Em **Configurações do projeto → Seus aplicativos**, registre um aplicativo **Web** e copie os valores da configuração do SDK.
+1. Descompacte o projeto e envie **o conteúdo da pasta do projeto** para a raiz de um repositório GitHub na branch `main`. Inclua `.env`, `.github/workflows/deploy.yml`, `.gitignore` e `package-lock.json`. O workflow espera `package.json` na raiz. No GitHub, em **Settings → Pages → Build and deployment**, selecione **GitHub Actions**.
+2. No console do Firebase, selecione o projeto `garagem-57fb0` no **Spark**. Em **Authentication → Sign-in method**, habilite **E-mail/senha**. Em **Firestore Database**, crie o banco **(default)** na edição **Standard**, modo de produção. Escolha conscientemente a região.
 3. Em **Authentication → Users**, crie a primeira conta com e-mail e senha. Copie o **UID**. Em **Firestore → Dados**, crie o documento `organizations/garagem` com um campo `name` do tipo string. Dentro dele, crie a subcoleção `members` e um documento cujo **ID seja o UID exato**. Adicione `active` do tipo **boolean**, valor **true**, e `role` do tipo **string**, valor **admin**. Repita para cada pessoa com o papel apropriado. Para revogar o acesso, altere `active` para false e desative a conta no Authentication.
-4. Publique as regras e os índices **antes do primeiro acesso**. Na raiz do projeto, com Node 22 e acesso administrativo ao projeto escolhido, execute os comandos abaixo, substituindo `ID_DO_PROJETO`. Aguarde os índices ficarem prontos no console.
+4. Publique as regras e os índices **antes do primeiro acesso**. Na raiz do projeto, com Node 22 e acesso administrativo ao projeto escolhido, execute os comandos abaixo. Aguarde os índices ficarem prontos no console.
 
    ```bash
    npx --yes firebase-tools@14.26.0 login
-   npx --yes firebase-tools@14.26.0 deploy --only firestore:rules,firestore:indexes --project ID_DO_PROJETO
+   npx --yes firebase-tools@14.26.0 deploy --only firestore:rules,firestore:indexes --project garagem-57fb0
    ```
 
-5. Em **GitHub → Settings → Secrets and variables → Actions → Variables**, crie as quatro **Repository variables** da tabela. Os valores do app Web identificam o projeto. As regras publicadas controlam o acesso aos documentos. Mantenha credenciais de service account, tokens e senhas fora do repositório.
-
-   | Variável                   | Valor                                             |
-   | -------------------------- | ------------------------------------------------- |
-   | `VITE_FIREBASE_API_KEY`    | Campo `apiKey` do app Web                         |
-   | `VITE_FIREBASE_PROJECT_ID` | Campo `projectId`                                 |
-   | `VITE_FIREBASE_APP_ID`     | Campo `appId`                                     |
-   | `VITE_ORG_ID`              | ID do documento da empresa, por exemplo `garagem` |
-
-6. Em **Firebase → Authentication → Settings → Authorized domains**, adicione `SEU-USUARIO.github.io` ou o domínio personalizado. No GitHub, abra **Actions → Publicar Pátio → Run workflow**. O fluxo também roda a cada push na `main`. A pipeline instala as versões travadas, testa as regras no emulador, compila o TypeScript e publica `dist/`. Encontre o endereço final em **Settings → Pages**. Entre com o e-mail provisionado. Rotas como `/#/frota` também aceitam atualização do navegador.
+5. Em **Firebase → Authentication → Settings → Authorized domains**, adicione `SEU-USUARIO.github.io` ou o domínio personalizado. No GitHub, abra **Actions → Publicar Pátio → Run workflow**. O fluxo também roda a cada push na `main`. A pipeline instala as versões travadas, testa as regras no emulador, compila o TypeScript e publica `dist/`. Encontre o endereço final em **Settings → Pages**. Entre com o e-mail provisionado. Rotas como `/#/frota` também aceitam atualização do navegador.
 
 ## Executar localmente ou publicar no Firebase Hosting
 
-Instale Node 22. Copie `.env.example` para `.env.local` e preencha os mesmos quatro valores. Para autenticação local, adicione `localhost` aos domínios autorizados no Authentication.
+Instale Node 22. A configuração pública já está no arquivo `.env`, inclusive para o build no GitHub Actions. Para autenticação local, adicione `localhost` aos domínios autorizados no Authentication.
 
 ```bash
 npm ci
@@ -39,7 +30,7 @@ Para publicar no Hosting use a configuração local do Firebase Web no momento d
 
 ```bash
 npm run build
-npx --yes firebase-tools@14.26.0 deploy --only firestore:rules,firestore:indexes,hosting --project ID_DO_PROJETO
+npx --yes firebase-tools@14.26.0 deploy --only firestore:rules,firestore:indexes,hosting --project garagem-57fb0
 ```
 
 O terminal informa a URL HTTPS final. Confira esse domínio em Authentication. Para GitHub Pages de empresa, avalie a política de uso do serviço antes da implantação. O Hosting é uma opção de hospedagem do mesmo aplicativo.
