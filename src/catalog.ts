@@ -98,6 +98,7 @@ export const titles: Record<string, string> = {
   warranties: "Garantias",
   payments: "Pagamentos",
   reports: "Relatórios",
+  members: "Usuários",
   settings: "Configurações",
 };
 export const routes: Record<string, string> = {
@@ -112,6 +113,7 @@ export const routes: Record<string, string> = {
   warranties: "garantias",
   payments: "pagamentos",
   reports: "relatorios",
+  members: "usuarios",
   settings: "configuracoes",
 };
 export const writeRoles: Record<string, string[]> = {

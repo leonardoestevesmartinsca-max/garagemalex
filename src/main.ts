@@ -22,7 +22,7 @@ const item = (k: string, id: string) => rows(k).find((r) => r.id === id);
 const can = (k: string) =>
   db.role === "admin" || writeRoles[k]?.includes(db.role);
 const allowed = (k: string) =>
-  db.role !== "mecanico" ||
+  (k !== "members" || db.role === "admin") && (db.role !== "mecanico" ||
   ![
     "purchases",
     "suppliers",
@@ -33,7 +33,7 @@ const allowed = (k: string) =>
     "inventoryControls",
     "warrantyClaims",
     "refunds",
-  ].includes(k);
+  ].includes(k));
 const label = (k: string, id: string) => {
   const r = item(k, id);
   return r
@@ -229,6 +229,7 @@ const deps: Record<string, string[]> = {
   ],
   payments: ["payments", "orders", "purchases", "refunds"],
   settings: ["settings","invites"],
+  members: ["members"],
 };
 async function load() {
   if (!active) return;
@@ -506,6 +507,16 @@ const button = (act: string, id: string, title: string) =>
   title +
   "</button>";
 function action(act: string, id: string) {
+  if (act === "editMember" && db.role === "admin") {
+    const member = item("members", id);
+    if (!member) return;
+    modal("Permissões · " + (member.email || id), [
+      ["role", "Função", "select", "admin|gerente|comprador|mecanico|financeiro"],
+      ["status", "Acesso", "select", "ativo|desativado"],
+    ], async (v) => { await db.edit("members", id, {role: v.role, active: v.status === "ativo"}); },
+    {role: member.role, status: member.active ? "ativo" : "desativado"});
+    return;
+  }
   if (act === "inspect") {
     if (page === "orders" && db.role === "mecanico") {
       db.itemsForOrder(id)
@@ -1455,6 +1466,10 @@ function render() {
       $("#csv").onclick = () => reportFile(true);
       $("#json").onclick = () => reportFile(false);
     }
+    return;
+  }
+  if (page === "members") {
+    main.innerHTML = head + panel("Usuários", '<p>Altere a função e o acesso de cada usuário. As permissões seguem a função selecionada.</p>' + table(["E-mail", "Função", "Acesso", "Ação"], rows("members").map((member) => [e(member.email || "—"), e(display(member.role)), member.active ? "Ativo" : "Desativado", button("editMember", member.id, "Editar permissões")])));
     return;
   }
   if (page === "settings") {

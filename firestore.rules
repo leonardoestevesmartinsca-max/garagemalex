@@ -75,6 +75,8 @@ service cloud.firestore {
           request.resource.data.active == true && validRole(request.resource.data.role) && invited(request.resource.data);
         allow get: if (request.auth != null && request.auth.uid == uid) || allowed(['admin']);
         allow list: if allowed(['admin']);
+        allow update: if allowed(['admin']) && request.auth.uid != uid &&
+          changed(['role','active']) && validRole(request.resource.data.role) && request.resource.data.active is bool;
       }
       match /assets/{id} {
         function valid(d) {
