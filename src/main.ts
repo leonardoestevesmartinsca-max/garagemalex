@@ -8,8 +8,7 @@ import { esc as e, money, today, due, isOpen, purchaseValue } from "./domain";
 type Row = db.Row;
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!;
-let registering = false,
-  cache: Record<string, Row[]> = {},
+let cache: Record<string, Row[]> = {},
   page = "dashboard",
   active = false,
   asset = "",
@@ -86,17 +85,11 @@ function gate(state: string) {
     '<div class="login"><div class="poster">' +
     brand +
     '<div><small>Gestão de garagem</small><h1>Frota e<br>manutenção.</h1></div><small>Central de operações</small></div><div class="loginbox"><span class="eyebrow">Acesso da equipe</span><h1>' +
-    (state === "pending" ? "Conta aguardando liberação" : state === "access-error" ? "Não foi possível verificar o acesso" : registering ? "Criar conta" : "Entrar no Pátio") +
+    (state === "pending" ? "Conta aguardando liberação" : state === "access-error" ? "Não foi possível verificar o acesso" : "Acesso da equipe") +
     "</h1>" +
     (state === "pending" || state === "access-error"
       ? '<p>' + (state === "pending" ? 'Sua conta foi autenticada. Peça ao administrador para liberar seu acesso à garagem usando o identificador abaixo.' : 'Confira sua conexão e as regras publicadas no Firestore. Se o problema continuar, peça ajuda ao administrador.') + '</p><p>Identificador da conta (UID)<br><code>' + e(db.auth?.currentUser?.uid || "indisponível") + '</code></p><button id="exit">Sair</button>'
-      : '<form class="stack" id="login"><label>E-mail corporativo<input name="email" type="email" autocomplete="username" required></label><label>Senha<input name="password" type="password" ' + (registering ? 'minlength="8" ' : '') + 'autocomplete="' +
-        (registering ? "new-password" : "current-password") + '" required></label>' +
-        (registering ? '<label>Confirmar senha<input name="confirmPassword" type="password" minlength="8" autocomplete="new-password" required></label>' : '') +
-        '<button ' + (db.ready ? "" : "disabled") + '>' + (registering ? "Criar conta" : "Entrar") + '</button>' +
-        (registering ? '' : '<button class="link" id="reset" type="button">Recuperar senha</button>') +
-        '<button class="link" id="toggleRegister" type="button">' + (registering ? "Já tenho conta. Entrar" : "Criar conta") + '</button></form>' +
-        (!registering ? '<div class="google-separator">ou</div><button class="google-login" id="googleLogin" type="button">Continuar com Google</button>' : '')) +
+      : '<p>Entre com a conta Google autorizada para sua equipe.</p><button class="google-login" id="googleLogin" type="button" ' + (db.ready ? "" : "disabled") + '>Continuar com Google</button>') +
     '<div id="notice" role="status">' +
     (!db.ready
       ? "Configure o projeto Firebase conforme o README para habilitar o acesso."
@@ -106,9 +99,7 @@ function gate(state: string) {
     $("#exit").onclick = () => db.logout();
     return;
   }
-  const f = $("#login") as HTMLFormElement;
-  $("#toggleRegister").onclick = () => { registering = !registering; gate("login"); };
-  if (!registering) $("#googleLogin").onclick = async () => {
+  $("#googleLogin").onclick = async () => {
     const button = $("#googleLogin") as HTMLButtonElement;
     button.disabled = true;
     try {
@@ -117,33 +108,6 @@ function gate(state: string) {
       $("#notice").textContent = err(x);
     } finally {
       button.disabled = false;
-    }
-  };
-  f.onsubmit = async (ev) => {
-    ev.preventDefault();
-    try {
-      if (registering) {
-        if (f.password.value !== f.confirmPassword.value) {
-          $("#notice").textContent = "As senhas não coincidem.";
-          return;
-        }
-        await db.register(f.email.value, f.password.value);
-        registering = false;
-      } else {
-        await db.login(f.email.value, f.password.value);
-      }
-    } catch (x) {
-      $("#notice").textContent = err(x);
-    }
-  };
-  if (!registering) $("#reset").onclick = async () => {
-    if (!db.ready || !f.email.reportValidity()) return;
-    try {
-      await db.reset(f.email.value);
-      $("#notice").textContent =
-        "Confira as instruções de recuperação no seu e-mail.";
-    } catch (x) {
-      $("#notice").textContent = err(x);
     }
   };
 }
