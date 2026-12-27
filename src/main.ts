@@ -1580,16 +1580,16 @@ function render() {
   }
   if (page === "payments") {
     main.innerHTML = head + panel("Contas a pagar", table(
-      ["Fornecedor", "Responsável", "Valor", "Condição", "Vencimento", "Situação", "Ação"],
+      ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Condição", "Vencimento", "Situação", "Ação"],
       rows("payables").filter(b => !b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [
-        e(b.supplierName), e(b.responsible), money(b.amount),
+        e(b.supplierName), e(b.responsible), e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")), money(b.amount),
         b.installments === 1 ? "À vista" : b.installment + "/" + b.installments,
         fmtDate(b.dueDate), b.paid ? "Pago" : "Em aberto",
         ["admin","financeiro"].includes(db.role) ? button("payBill", b.id, b.paid ? "Marcar não pago" : "Marcar pago") : ""
       ])
     )) + panel("Contas pagas", table(
-      ["Fornecedor", "Responsável", "Valor", "Parcela", "Vencimento"],
-      rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [e(b.supplierName),e(b.responsible),money(b.amount),b.installment + "/" + b.installments,fmtDate(b.dueDate)])
+      ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Parcela", "Vencimento"],
+      rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [e(b.supplierName),e(b.responsible),e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")),money(b.amount),b.installment + "/" + b.installments,fmtDate(b.dueDate)])
     )) + panel("Pagamentos avulsos", table(["Data", "Valor", "Referência"], rows("payments").map(p => [fmtDate(p.date), money(p.amount), e(p.note)])));
     if (can("payments")) $("#add").onclick = () => add("payments");
     return;

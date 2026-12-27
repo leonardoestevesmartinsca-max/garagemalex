@@ -173,15 +173,29 @@ service cloud.firestore {
           request.resource.data.closedDate >= resource.data.date && request.resource.data.resolution.size() > 0;
       }
       match /payables/{id} {
+        function orderSource(d) {
+          let orderPath = pathFor('orders',d.get('orderId',''));
+          let itemPath = pathFor('externalItems',d.get('sourceId',''));
+          let order = getAfter(orderPath).data;
+          return d.get('purchaseId','') == '' && key(d.get('orderId','')) && existsAfter(orderPath) &&
+            order.status == 'concluida' && txt(d.get('component',''),1000) && d.get('component','').size() > 0 &&
+            ((d.get('componentType','') == 'peca' && key(d.get('sourceId','')) && existsAfter(itemPath) &&
+              getAfter(itemPath).data.orderId == d.orderId && d.amount == getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost &&
+              id == 'os-' + d.orderId + '-item-' + d.sourceId) ||
+             (d.get('componentType','') == 'mao_de_obra' && d.get('sourceId','') == 'labor' && order.mode == 'externa' &&
+              order.labor > 0 && d.amount == order.labor && id == 'os-' + d.orderId + '-labor'));
+        }
         function valid(d) {
-          return fields(d,['purchaseId','supplierName','responsible','amount','installment','installments','dueDate','paid']) &&
-            key(d.purchaseId) && existsAfter(pathFor('purchases',d.purchaseId)) &&
+          return fields(d,['purchaseId','orderId','sourceId','componentType','component','supplierName','responsible','amount','installment','installments','dueDate','paid']) &&
+            ((key(d.get('purchaseId','')) && d.get('orderId','') == '' && existsAfter(pathFor('purchases',d.purchaseId))) || orderSource(d)) &&
             label(d.supplierName) && label(d.responsible) && num(d.amount,999999999999) &&
             d.amount > 0 && num(d.installments,12) && d.installments > 0 &&
             num(d.installment,d.installments) && d.installment > 0 && date(d.dueDate) && d.paid is bool;
         }
         allow read: if commercial();
-        allow create: if purchasing() && created(request.resource.data) && valid(request.resource.data) && request.resource.data.paid == false;
+        allow create: if created(request.resource.data) && valid(request.resource.data) && request.resource.data.paid == false &&
+          ((purchasing() && key(request.resource.data.get('purchaseId','')) && request.resource.data.get('orderId','') == '') ||
+           (orderSource(request.resource.data) && canExecute(getAfter(pathFor('orders',request.resource.data.orderId)).data)));
         allow update: if allowed(['admin','financeiro']) && changed(['paid']) && valid(request.resource.data);
       }
       match /payments/{id} {

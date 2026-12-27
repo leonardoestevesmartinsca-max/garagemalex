@@ -1,4 +1,4 @@
-import { isOpen } from "./domain";
+import { isOpen, money } from "./domain";
 import { initializeApp } from "firebase/app";
 import {
   connectAuthEmulator,
@@ -257,11 +257,20 @@ export async function complete(
   planId: string,
   km: number,
 ) {
+  const knownExternalItems = await list("externalItems", [
+    where("orderId", "==", id),
+  ]);
   await runTransaction(db!, async (tx) => {
     const target = ref("orders", id),
       order = (await tx.get(target)).data();
     if (!order || !isOpen(order.status) || date < order.date)
       throw Error("Confira a situação da OS e a data da conclusão.");
+    const externalTotal = knownExternalItems.reduce(
+      (sum, part) => sum + part.qty * part.unitCost,
+      0,
+    );
+    if (externalTotal !== (order.directCost || 0))
+      throw Error("As peças da oficina foram alteradas. Tente concluir a OS novamente.");
     if (planId) {
       const targetPlan = ref("plans", planId),
         p = (await tx.get(targetPlan)).data();
@@ -283,6 +292,53 @@ export async function complete(
       ...(planId ? { planId } : {}),
       ...updated(),
     });
+    const workshop = order.executorName || order.location;
+    for (const part of knownExternalItems) {
+      const amount = part.qty * part.unitCost;
+      if (amount <= 0) continue;
+      const detail =
+        "Peça: " +
+        part.name +
+        (part.brand ? " · " + part.brand : "") +
+        " — " +
+        part.qty +
+        " × " +
+        money(part.unitCost) +
+        " = " +
+        money(amount);
+      tx.set(ref("payables", "os-" + id + "-item-" + part.id), {
+        purchaseId: "",
+        orderId: id,
+        sourceId: part.id,
+        componentType: "peca",
+        supplierName: part.supplierName || workshop,
+        responsible: workshop,
+        component: detail,
+        amount,
+        installment: 1,
+        installments: 1,
+        dueDate: date,
+        paid: false,
+        ...created(),
+      });
+    }
+    if (order.mode === "externa" && order.labor > 0) {
+      tx.set(ref("payables", "os-" + id + "-labor"), {
+        purchaseId: "",
+        orderId: id,
+        sourceId: "labor",
+        componentType: "mao_de_obra",
+        supplierName: workshop,
+        responsible: workshop,
+        component: "Mão de obra — " + order.description,
+        amount: order.labor,
+        installment: 1,
+        installments: 1,
+        dueDate: date,
+        paid: false,
+        ...created(),
+      });
+    }
   });
 }
 export async function external(id: string, v: Record<string, any>) {
