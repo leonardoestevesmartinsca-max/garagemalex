@@ -279,6 +279,7 @@ export async function complete(
     tx.update(target, {
       status: "concluida",
       completedDate: date,
+      exitKm: km,
       ...(planId ? { planId } : {}),
       ...updated(),
     });
@@ -309,9 +310,15 @@ export async function importFleet(data: Record<string, any>[]) {
     );
   });
 }
-export async function purchaseLines(lines: Record<string, any>[]) {
+export async function purchaseLines(lines: Record<string, any>[], supplierName?: string) {
   const batch = writeBatch(db!),
     orderRef = doc(base("purchases")).id;
+  if (supplierName !== undefined) {
+    if (!supplierName.trim()) throw Error("Informe o nome do fornecedor.");
+    const supplier = doc(base("suppliers"));
+    batch.set(supplier, {name: supplierName, contact: "", city: "", taxId: "", ...created()});
+    lines = lines.map(row => ({...row, supplierId: supplier.id}));
+  }
   for (const row of lines)
     batch.set(doc(base("purchases")), {
       ...row,
@@ -347,3 +354,22 @@ export async function alertSettings(): Promise<Row[]> {
 }
 export const reservationsForOrder = (id: string) =>
   list("reservations", [where("orderId", "==", id)]);
+
+export async function openOrder(order: Record<string, any>, lotId: string, qty: number) {
+  if (!lotId && !qty) return create("orders", order);
+  if (!lotId || !Number.isSafeInteger(qty) || qty < 1) throw Error("Selecione o lote e informe a quantidade.");
+  const target = doc(base("orders"));
+  const movement = doc(base("movements"));
+  const lotRef = ref("lots", lotId);
+  await runTransaction(db!, async tx => {
+    const lot = (await tx.get(lotRef)).data();
+    if (!lot || qty > lot.balance - (lot.reserved || 0)) throw Error("Saldo insuficiente no lote.");
+    tx.set(target, {...order, materials: qty * lot.unitCost, lastMove: movement.id, ...created()});
+    tx.update(lotRef, {balance: lot.balance - qty, lastMove: movement.id, ...updated()});
+    tx.set(movement, {kind:"consumo", lotId, orderId:target.id, purchaseId:lot.purchaseId, qty, date:order.date, ...created()});
+  });
+}
+
+export async function mechanics() {
+  return list("members", [where("role", "==", "mecanico"), where("active", "==", true)]);
+}

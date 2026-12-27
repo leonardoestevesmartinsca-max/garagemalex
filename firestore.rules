@@ -74,7 +74,7 @@ service cloud.firestore {
           validEmail(request.resource.data.email) && request.resource.data.email == request.auth.token.email.lower() &&
           request.resource.data.active == true && validRole(request.resource.data.role) && invited(request.resource.data);
         allow get: if (request.auth != null && request.auth.uid == uid) || allowed(['admin']);
-        allow list: if allowed(['admin']);
+        allow list: if allowed(['admin']) || (managing() && resource.data.role == 'mecanico' && resource.data.active == true);
         allow update: if allowed(['admin']) && request.auth.uid != uid &&
           changed(['role','active']) && validRole(request.resource.data.role) && request.resource.data.active is bool;
       }
@@ -221,8 +221,8 @@ service cloud.firestore {
         }
         allow read: if commercial();
         allow create: if purchasing() && created(request.resource.data) && valid(request.resource.data) &&
-          ref('parts',request.resource.data.partId) && ref('suppliers',request.resource.data.supplierId) &&
-          (!('supplierName' in request.resource.data) || request.resource.data.supplierName == get(pathFor('suppliers',request.resource.data.supplierId)).data.name) &&
+          ref('parts',request.resource.data.partId) && key(request.resource.data.supplierId) && existsAfter(pathFor('suppliers',request.resource.data.supplierId)) &&
+          (!('supplierName' in request.resource.data) || request.resource.data.supplierName == getAfter(pathFor('suppliers',request.resource.data.supplierId)).data.name) &&
           request.resource.data.received == 0 && request.resource.data.lastMove == '';
         allow update: if purchasing() && changed(['received','lastMove']) && valid(request.resource.data) && receipt(request.resource.data);
       }
@@ -323,9 +323,11 @@ service cloud.firestore {
       }
       match /orders/{id} {
         function valid(d) {
-          return fields(d,['assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation']) &&
+          return fields(d,['assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty']) &&
             key(d.assetId) && d.type in ['preventiva','corretiva','troca_oleo','revisao','inspecao','outro'] && d.status in ['aberta','agendada','em_execucao','concluida','cancelada'] && date(d.date) &&
-            label(d.executor) && label(d.location) && txt(d.description,2000) &&
+            (label(d.executor) || (d.executor == '' && label(d.executorName))) && km(d.get('entryKm',-1)) && km(d.get('exitKm',-1)) &&
+            (d.get('exitKm',-1) == -1 || d.exitKm >= d.get('entryKm',-1)) && txt(d.get('notes',''),2000) &&
+            optionalDate(d.get('partWarranty','')) && optionalDate(d.get('laborWarranty','')) && label(d.location) && txt(d.description,2000) &&
             num(d.labor,999999999999) && num(d.materials,9000000000000000) &&
             txt(d.lastMove,128) && optionalDate(d.completedDate) && num(d.get('directCost',0),9000000000000000) &&
             txt(d.get('lastExternalId',''),128) && txt(d.get('planId',''),128) &&
@@ -362,9 +364,14 @@ service cloud.firestore {
         allow read: if commercial() || (allowed(['mecanico']) && resource.data.executor == request.auth.token.email);
         allow create: if managing() && created(request.resource.data) && valid(request.resource.data) &&
           ref('assets',request.resource.data.assetId) && request.resource.data.status in ['aberta','agendada'] &&
-          request.resource.data.completedDate == '' && request.resource.data.materials == 0 && request.resource.data.lastMove == '' &&
+          request.resource.data.completedDate == '' && ((request.resource.data.materials == 0 && request.resource.data.lastMove == '') || initialConsumption(request.resource.data)) &&
           request.resource.data.get('directCost',0) == 0 && request.resource.data.get('lastExternalId','') == '' &&
           request.resource.data.get('planId','') == '' && request.resource.data.get('lastReservation','') == '' && request.resource.data.get('reservedUnits',0) == 0;
+        function initialConsumption(d) {
+          let m = getAfter(pathFor('movements',d.lastMove)).data;
+          let lot = getAfter(pathFor('lots',m.lotId)).data;
+          return freshMove(d.lastMove) && m.kind == 'consumo' && m.orderId == id && lot.lastMove == d.lastMove && d.materials == m.qty * lot.unitCost;
+        }
         function revise(d) {
           let keys = d.diff(resource.data).affectedKeys();
           return keys.hasAny(['lastMove','materials'])
@@ -372,7 +379,7 @@ service cloud.firestore {
             : keys.hasAny(['lastExternalId','directCost'])
               ? keys.hasOnly(['lastExternalId','directCost','updatedAt','updatedBy']) && external(d)
               : d.status == 'concluida'
-                ? keys.hasOnly(['status','completedDate','planId','updatedAt','updatedBy']) && completion(d)
+                ? keys.hasOnly(['status','completedDate','planId','exitKm','updatedAt','updatedBy']) && completion(d)
                 : keys.hasOnly(['status','scheduledDate','priority','updatedAt','updatedBy']) && transition(d) &&
                   (managing() || (d.status == 'em_execucao' && keys.hasOnly(['status','updatedBy','updatedAt'])));
         }
@@ -390,7 +397,7 @@ service cloud.firestore {
       }
       match /externalItems/{id} {
         function valid(d) {
-          return fields(d,['orderId','name','brand','qty','unitCost','date']) &&
+          return fields(d,['orderId','name','brand','qty','unitCost','date','supplierName']) && txt(d.get('supplierName',''),250) &&
             key(d.orderId) && label(d.name) && txt(d.brand,250) && num(d.qty,1000000) && d.qty > 0 &&
             num(d.unitCost,999999999) && date(d.date);
         }

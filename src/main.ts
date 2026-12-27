@@ -227,6 +227,7 @@ const deps: Record<string, string[]> = {
     "parts",
   ],
   orders: [
+    "purchases", "payments",
     "orders",
     "assets",
     "lots",
@@ -364,7 +365,8 @@ function fieldHTML([key, title, type, options]: Field, value?: any) {
             .filter(
               (r) => key !== "orderId" || page !== "lots" || isOpen(r.status),
             )
-            .map((r) => [r.id, label(options!, r.id)]);
+            .filter(r => key !== "initialLot" || r.balance > (r.reserved || 0))
+            .map((r) => [r.id, key === "initialLot" ? label("parts", r.partId) + " · lote " + r.id + " · saldo " + (r.balance - (r.reserved || 0)) : label(options!, r.id)]);
     control =
       '<select name="' +
       key +
@@ -439,6 +441,13 @@ function modal(
     '</h2><form><div class="fields">' +
     fields.map((f) => fieldHTML(f, defaults[f[0]])).join("") +
     '</div><p class="error" role="alert"></p><div class="actions"><button>Confirmar</button><button type="button" class="link">Voltar</button></div></form>';
+  const mode = d.querySelector<HTMLSelectElement>('[name=mode]');
+  const responsible = d.querySelector<HTMLInputElement>('[name=executorName]');
+  if (mode && responsible) {
+    const refresh = () => { responsible.parentElement!.firstChild!.textContent = mode.value === "externa" ? "Nome da oficina / fornecedor" : "Nome do mecânico"; };
+    mode.addEventListener("change", refresh);
+    refresh();
+  }
   const f = d.querySelector("form")!;
   let dirty = false,
     busy = false;
@@ -490,7 +499,25 @@ function modal(
   };
   d.showModal();
 }
+async function orderDialog(defaults: Record<string, any>) {
+  const mechanics = await db.mechanics();
+  cache.mechanics = mechanics.map(m => ({...m, name: m.name || m.email?.split("@")[0] || m.id}));
+  modal("Nova ordem de serviço", [...forms.orders,
+    ["account", "Conta do mecânico (opcional)", "optRef", "mechanics"],
+    ["initialLot", "Peça do estoque (opcional)", "optRef", "lots"],
+    ["initialQty", "Quantidade do estoque", "number"]
+  ], async values => {
+    const {initialLot, initialQty, account, ...order} = values;
+    const executor = order.mode === "interna" ? item("mechanics", account)?.email || "" : "";
+    await db.openOrder({...order, executor, materials: 0, lastMove: "", completedDate: "",
+      status: order.scheduledDate ? "agendada" : "aberta"}, initialLot, initialQty);
+  }, defaults);
+}
 function add(k: string, defaults: Record<string, any> = {}) {
+  if (k === "orders") {
+    void orderDialog(defaults).catch(x => alert(err(x)));
+    return;
+  }
   if (k === "purchases") {
     purchaseDialog();
     return;
@@ -500,13 +527,6 @@ function add(k: string, defaults: Record<string, any> = {}) {
     forms[k],
     async (v) => {
       if (k === "purchases") Object.assign(v, { received: 0, lastMove: "" });
-      if (k === "orders")
-        Object.assign(v, {
-          materials: 0,
-          lastMove: "",
-          status: v.scheduledDate ? "agendada" : "aberta",
-          completedDate: "",
-        });
       if (
         k === "payments" &&
         (Number(!!v.purchaseId) + Number(!!v.orderId) !== 1 || v.amount <= 0)
@@ -688,6 +708,7 @@ function action(act: string, id: string) {
     modal(
       "Peça fornecida pela oficina",
       [
+        ["supplierName", "Oficina / fornecedor", "text"],
         ["name", "Peça", "text"],
         ["brand", "Marca", "text"],
         ["qty", "Quantidade", "positive"],
@@ -830,7 +851,7 @@ function overview() {
       "frota",
     ],
     ["Preventivas devidas", overdue.length, "agenda"],
-    ["Peças abaixo do mínimo", low.length, "pecas"],
+    ["Peças abaixo do mínimo", low.length, "estoque"],
   ];
   if (allowed("reports"))
     metrics.push(
@@ -1588,6 +1609,7 @@ function render() {
   }
   main.innerHTML =
     head +
+    (page === "purchases" && can("parts") ? '<button id="newPart">Cadastrar peça</button>' : '') +
     (location.hash.includes("&f=")
       ? "<p>Filtro do painel · " +
         e(new URLSearchParams(location.hash.split("?")[1]).get("f")) +
@@ -1712,6 +1734,7 @@ function render() {
         ),
       ),
     );
+  if (page === "purchases" && can("parts")) $("#newPart").onclick = () => add("parts");
   if (can(page) && forms[page]) $("#add").onclick = () => add(page);
   const s = $("#sort") as HTMLSelectElement;
   if (page === "lots") s.value = "date";
@@ -1813,6 +1836,18 @@ function purchaseDialog() {
     '<h2>Novo pedido de compra</h2><form><div class="fields">' +
     shared.map((f) => fieldHTML(f)).join("") +
     '</div><div id="lines"></div><button class="link" type="button" id="another">+ Adicionar item</button><p id="total"></p><p class="error" role="alert"></p><div class="actions"><button>Registrar pedido</button><button class="link" type="button" id="back">Voltar</button></div></form>';
+  const supplier = d.querySelector<HTMLSelectElement>('[name=supplierId]')!;
+  supplier.add(new Option("Cadastrar novo fornecedor…", "__novo"));
+  const supplierName = document.createElement("input");
+  supplierName.placeholder = "Nome do novo fornecedor";
+  supplierName.setAttribute("aria-label", supplierName.placeholder);
+  supplierName.maxLength = 250;
+  supplierName.hidden = true;
+  supplier.after(supplierName);
+  supplier.onchange = () => {
+    supplierName.hidden = supplier.value !== "__novo";
+    supplierName.required = !supplierName.hidden;
+  };
   const f = d.querySelector("form")!,
     lines = d.querySelector("#lines")!;
   let dirty = false,
@@ -1891,12 +1926,15 @@ function purchaseDialog() {
         )
       )
         throw Error("O desconto supera o valor dos itens da linha.");
+      const name = supplierName.value.trim();
+      const known = supplier.value === "__novo" && rows("suppliers").find(r => r.name.toLowerCase() === name.toLowerCase());
+      if (known) context.supplierId = known.id;
       await db.purchaseLines(
         items.map((r) => ({
           ...context,
           ...r,
-          supplierName: label("suppliers", String(context.supplierId)),
-        })),
+          supplierName: context.supplierId === "__novo" ? name : label("suppliers", String(context.supplierId)),
+        })), context.supplierId === "__novo" ? name : undefined,
       );
       d.close();
       await load();
@@ -1908,6 +1946,10 @@ function purchaseDialog() {
     }
   };
 }
+function paymentStatus(order: Row) {
+  const paid = rows("payments").filter(p => p.orderId === order.id).reduce((sum, p) => sum + p.amount - (p.refunded || 0), 0);
+  return paid <= 0 ? "Sem pagamento registrado" : paid >= order.labor + order.materials + (order.directCost || 0) ? "Pago" : "Pago parcialmente";
+}
 function inspect(id: string) {
   const r = item(page, id)!;
   const d = document.createElement("dialog");
@@ -1918,27 +1960,29 @@ function inspect(id: string) {
     html =
       table(
         ["Campo", "Registro"],
-        forms.orders.map((f) => [e(f[1]), cell(r, f)]),
+        [...forms.orders.map((f) => [e(f[1]), f[0] === "executorName" ? e(r.executorName || r.executor) : cell(r, f)]),
+         ["Km de saída", e(r.exitKm >= 0 ? r.exitKm : "—")],
+         ...(db.role === "mecanico" ? [] : [["Pagamento", paymentStatus(r)]])],
       ) +
       panel(
         "Peças do estoque",
         table(
-          ["Data", "Lote", "Quantidade", "Devolvidas"],
+          ["Data", "Peça / lote", "Fornecedor", "Preço unitário", "Quantidade", "Devolvidas"],
           rows("movements")
             .filter((m) => m.orderId === id && m.kind === "consumo")
-            .map((m) => [fmtDate(m.date), e(m.lotId), m.qty, m.reversed || 0]),
+            .map((m) => { const lot = item("lots", m.lotId); return [fmtDate(m.date), e(label("parts", lot?.partId) + " · " + m.lotId), e(item("purchases",m.purchaseId)?.supplierName || "—"), money(lot?.unitCost || 0), m.qty, m.reversed || 0]; }),
         ),
       ) +
       panel(
         "Materiais da oficina",
         table(
-          ["Peça", "Marca", "Quantidade", "Valor"],
+          ["Peça", "Marca", "Fornecedor", "Quantidade", "Preço unitário", "Total"],
           rows("externalItems")
             .filter((x) => x.orderId === id)
             .map((x) => [
               e(x.name),
-              e(x.brand),
-              x.qty,
+              e(x.brand), e(x.supplierName || (r.mode === "externa" ? r.executorName || r.location : "—")),
+              x.qty, money(x.unitCost),
               money(x.qty * x.unitCost),
             ]),
         ),
