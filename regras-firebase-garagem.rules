@@ -180,10 +180,11 @@ service cloud.firestore {
           return d.get('purchaseId','') == '' && key(d.get('orderId','')) && existsAfter(orderPath) &&
             order.status == 'concluida' && txt(d.get('component',''),1000) && d.get('component','').size() > 0 &&
             ((d.get('componentType','') == 'peca' && key(d.get('sourceId','')) && existsAfter(itemPath) &&
-              getAfter(itemPath).data.orderId == d.orderId && d.amount == getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost &&
-              id == 'os-' + d.orderId + '-item-' + d.sourceId) ||
+              getAfter(itemPath).data.orderId == d.orderId && d.installments == getAfter(itemPath).data.get('installments',1) &&
+              d.installment <= d.installments && d.amount <= getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost &&
+              (d.installments > 1 || d.amount == getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost)) ||
              (d.get('componentType','') == 'mao_de_obra' && d.get('sourceId','') == 'labor' && order.mode == 'externa' &&
-              order.labor > 0 && d.amount == order.labor && id == 'os-' + d.orderId + '-labor'));
+              order.labor > 0 && d.installment == 1 && d.installments == 1 && d.amount == order.labor));
         }
         function valid(d) {
           return fields(d,['purchaseId','orderId','sourceId','componentType','component','supplierName','responsible','amount','installment','installments','dueDate','paid']) &&
@@ -423,9 +424,10 @@ service cloud.firestore {
       }
       match /externalItems/{id} {
         function valid(d) {
-          return fields(d,['orderId','name','brand','qty','unitCost','date','supplierName']) && txt(d.get('supplierName',''),250) &&
+          return fields(d,['orderId','name','brand','qty','unitCost','date','supplierName','installments']) && txt(d.get('supplierName',''),250) &&
             key(d.orderId) && label(d.name) && txt(d.brand,250) && num(d.qty,1000000) && d.qty > 0 &&
-            num(d.unitCost,999999999) && date(d.date);
+            num(d.unitCost,999999999) && date(d.date) && num(d.get('installments',1),12) && d.get('installments',1) > 0 &&
+            (d.qty * d.unitCost == 0 || d.qty * d.unitCost >= d.get('installments',1));
         }
         function posting(d) {
           let order = getAfter(pathFor('orders',d.orderId)).data;

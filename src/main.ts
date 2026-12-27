@@ -368,7 +368,11 @@ function fieldHTML([key, title, type, options]: Field, value?: any) {
             .split("|")
             .map((s) => [
               s,
-              s === "caminhao" ? "Caminhão" : titleCase(display(s)),
+              s === "caminhao"
+                ? "Caminhão"
+                : s === "avista"
+                  ? "À vista"
+                  : titleCase(display(s)),
             ])
         : rows(options!)
             .filter(
@@ -455,6 +459,17 @@ function modal(
   if (mode && responsible) {
     const refresh = () => { responsible.parentElement!.firstChild!.textContent = mode.value === "externa" ? "Nome da oficina / fornecedor" : "Nome do mecânico"; };
     mode.addEventListener("change", refresh);
+    refresh();
+  }
+  const paymentTerms = d.querySelector<HTMLSelectElement>('[name=paymentTerms]');
+  const installmentField = d.querySelector<HTMLInputElement>('[name=installments]');
+  if (paymentTerms && installmentField) {
+    const refresh = () => {
+      installmentField.parentElement!.hidden = paymentTerms.value !== "parcelado";
+      if (paymentTerms.value === "avista") installmentField.value = "1";
+      else if (Number(installmentField.value) < 2) installmentField.value = "2";
+    };
+    paymentTerms.addEventListener("change", refresh);
     refresh();
   }
   const f = d.querySelector("form")!;
@@ -728,8 +743,16 @@ function action(act: string, id: string) {
         ["qty", "Quantidade", "positive"],
         ["unitCost", "Custo unitário (R$)", "money"],
         ["date", "Instalação", "date"],
+        ["paymentTerms", "Condição de pagamento", "select", "avista|parcelado"],
+        ["installments", "Número de parcelas (máximo 12)", "positive"],
       ],
-      (v) => db.external(id, v),
+      (v) => {
+        if (v.paymentTerms === "parcelado" && v.installments > 12)
+          throw Error("Informe até 12 parcelas.");
+        v.installments = v.paymentTerms === "parcelado" ? v.installments : 1;
+        return db.external(id, v);
+      },
+      { installments: 2 },
     );
     return;
   }

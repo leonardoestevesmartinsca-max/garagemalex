@@ -260,6 +260,15 @@ export async function complete(
   const knownExternalItems = await list("externalItems", [
     where("orderId", "==", id),
   ]);
+  const partPayableRefs = new Map<string, ReturnType<typeof doc>[]>();
+  for (const part of knownExternalItems) {
+    const installments = part.installments || 1;
+    partPayableRefs.set(
+      part.id,
+      Array.from({ length: installments }, () => doc(base("payables"))),
+    );
+  }
+  const laborPayable = doc(base("payables"));
   await runTransaction(db!, async (tx) => {
     const target = ref("orders", id),
       order = (await tx.get(target)).data();
@@ -294,36 +303,52 @@ export async function complete(
     });
     const workshop = order.executorName || order.location;
     for (const part of knownExternalItems) {
-      const amount = part.qty * part.unitCost;
-      if (amount <= 0) continue;
-      const detail =
-        "Peça: " +
-        part.name +
-        (part.brand ? " · " + part.brand : "") +
-        " — " +
-        part.qty +
-        " × " +
-        money(part.unitCost) +
-        " = " +
-        money(amount);
-      tx.set(ref("payables", "os-" + id + "-item-" + part.id), {
-        purchaseId: "",
-        orderId: id,
-        sourceId: part.id,
-        componentType: "peca",
-        supplierName: part.supplierName || workshop,
-        responsible: workshop,
-        component: detail,
-        amount,
-        installment: 1,
-        installments: 1,
-        dueDate: date,
-        paid: false,
-        ...created(),
-      });
+      const total = part.qty * part.unitCost;
+      const installments = part.installments || 1;
+      const installmentBase = Math.floor(total / installments);
+      const remainder = total % installments;
+      const [year, month, day] = part.date.split("-").map(Number);
+      for (let i = 0; i < installments; i++) {
+        const due = new Date(Date.UTC(year, month - 1 + i, 1));
+        const lastDay = new Date(
+          Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0),
+        ).getUTCDate();
+        due.setUTCDate(Math.min(day, lastDay));
+        const amount = installmentBase + (i < remainder ? 1 : 0);
+        if (amount <= 0) continue;
+        const detail =
+          "Parcela " +
+          (i + 1) +
+          "/" +
+          installments +
+          " · Peça: " +
+          part.name +
+          (part.brand ? " · " + part.brand : "") +
+          " — " +
+          part.qty +
+          " × " +
+          money(part.unitCost) +
+          " = " +
+          money(total);
+        tx.set(partPayableRefs.get(part.id)![i], {
+          purchaseId: "",
+          orderId: id,
+          sourceId: part.id,
+          componentType: "peca",
+          supplierName: part.supplierName || workshop,
+          responsible: workshop,
+          component: detail,
+          amount,
+          installment: i + 1,
+          installments,
+          dueDate: due.toISOString().slice(0, 10),
+          paid: false,
+          ...created(),
+        });
+      }
     }
     if (order.mode === "externa" && order.labor > 0) {
-      tx.set(ref("payables", "os-" + id + "-labor"), {
+      tx.set(laborPayable, {
         purchaseId: "",
         orderId: id,
         sourceId: "labor",
@@ -342,12 +367,20 @@ export async function complete(
   });
 }
 export async function external(id: string, v: Record<string, any>) {
+  const installments = v.paymentTerms === "parcelado" ? Number(v.installments) : 1;
+  if (!Number.isInteger(installments) || installments < 1 || installments > 12)
+    throw Error("Informe entre 1 e 12 parcelas.");
+  const total = v.qty * v.unitCost;
+  if (total > 0 && total < installments)
+    throw Error("O valor da peça deve cobrir ao menos um centavo em cada parcela.");
+  const partData = { ...v };
+  delete partData.paymentTerms;
   const part = doc(base("externalItems")),
     target = ref("orders", id);
   await runTransaction(db!, async (tx) => {
     const o = (await tx.get(target)).data();
     if (!o || !isOpen(o.status)) throw Error("A OS precisa estar aberta.");
-    tx.set(part, { ...v, orderId: id, ...created() });
+    tx.set(part, { ...partData, installments, orderId: id, ...created() });
     tx.update(target, {
       directCost: (o.directCost || 0) + v.qty * v.unitCost,
       lastExternalId: part.id,
