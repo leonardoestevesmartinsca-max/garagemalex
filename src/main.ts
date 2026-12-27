@@ -280,6 +280,7 @@ async function load() {
   app.innerHTML =
     '<div class="layout"><aside>' +
     brand +
+    '<a class="brand brand-link" href="#/dashboard">' + brand + '</a>' +
     "<nav>" +
     Object.keys(routes)
       .filter(allowed)
@@ -294,7 +295,7 @@ async function load() {
           "</a>",
       )
       .join("") +
-    '</nav></aside><div><header><button class="link menu" id="menu" aria-label="Alternar menu">☰ Menu</button><button id="lookup" class="link">⌕ Busca geral</button><span>' +
+    '</nav></aside><div><header><button class="link menu" id="menu" aria-label="Alternar menu">☰ Menu</button><a class="header-brand" href="#/dashboard">▰ Pátio</a><button id="lookup" class="link">⌕ Busca geral</button><span>' +
     e(db.email) +
     " · " +
     e(db.role) +
@@ -303,6 +304,7 @@ async function load() {
   $("#menu").onclick = () => {
     const side = $("aside");
     side.classList.toggle(innerWidth <= 760 ? "open" : "hidden");
+    if (innerWidth <= 760) document.body.classList.toggle("drawer-open", side.classList.contains("open"));
   };
   $("#exit").onclick = () => db.logout();
   try {
@@ -1123,6 +1125,12 @@ function cell(r: Row, [key, , type, option]: Field) {
   if (type === "km" && v < 0) return "Não informado";
   return e(display(v) || "—");
 }
+function downloadAssetPdf() {
+  const popup = window.open("", "_blank");
+  if (!popup) { alert("Permita janelas para gerar o relatório."); return; }
+  popup.document.write("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'><title>Relatório do veículo</title><style>body{font:14px Arial;color:#172b25;padding:28px}h1{margin-bottom:4px}section{margin:16px 0;border:1px solid #ccd5ce;padding:12px;border-radius:8px}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ccd5ce;text-align:left;padding:6px}button,a{display:none}@media print{body{padding:0}}</style></head><body>" + document.querySelector("main")!.innerHTML + "</body></html>");
+  popup.document.close(); popup.focus(); setTimeout(() => popup.print(), 250);
+}
 function assetDetails() {
   const r = item("assets", asset);
   if (!r) return "<p>Ativo não encontrado.</p>";
@@ -1134,7 +1142,7 @@ function assetDetails() {
     (x) => x.kind === "consumo" && orders.some((o) => o.id === x.orderId),
   );
   return (
-    '<a href="#/frota">← Frota</a><h1>' +
+    '<a href="#/frota">← Frota</a><button id="assetPdf" type="button">Baixar relatório PDF</button><h1>' +
     e(r.plate) +
     "</h1><p>" +
     e(r.model) +
@@ -1158,12 +1166,12 @@ function assetDetails() {
     panel(
       "Histórico de serviços",
       table(
-        ["Abertura", "Serviço", "Local", "Executor", "Situação", "Custo"],
+        ["Abertura", "Serviço", "Local", "Responsável", "Situação", "Custo"],
         orders.map((o) => [
           fmtDate(o.date),
           e(o.description),
           e(o.location),
-          e(o.executor),
+          e(o.executorName || o.location),
           display(o.status),
           money(o.materials + o.labor + (o.directCost || 0)),
         ]),
@@ -1361,7 +1369,7 @@ function grid() {
         String(r.balance - (r.reserved || 0)),
       );
     if (page === "warranties") cells.push(warrantyState(r.endDate));
-    if (page === "assets") buttons.push(button("detail", r.id, "Ficha"));
+  
     if (["purchases", "orders", "lots"].includes(page))
       buttons.push(button("inspect", r.id, "Detalhes"));
     if (["assets", "parts", "suppliers"].includes(page) && can(page))
@@ -1468,6 +1476,7 @@ function render() {
   const main = $("main");
   if (asset) {
     main.innerHTML = assetDetails();
+    $("#assetPdf").onclick = () => downloadAssetPdf();
     return;
   }
   const soon = new Date();
@@ -1537,12 +1546,15 @@ function render() {
   if (page === "payments") {
     main.innerHTML = head + panel("Contas a pagar", table(
       ["Fornecedor", "Responsável", "Valor", "Condição", "Vencimento", "Situação", "Ação"],
-      rows("payables").sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [
+      rows("payables").filter(b => !b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [
         e(b.supplierName), e(b.responsible), money(b.amount),
         b.installments === 1 ? "À vista" : b.installment + "/" + b.installments,
         fmtDate(b.dueDate), b.paid ? "Pago" : "Em aberto",
         ["admin","financeiro"].includes(db.role) ? button("payBill", b.id, b.paid ? "Marcar não pago" : "Marcar pago") : ""
       ])
+    )) + panel("Contas pagas", table(
+      ["Fornecedor", "Responsável", "Valor", "Parcela", "Vencimento"],
+      rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [e(b.supplierName),e(b.responsible),money(b.amount),b.installment + "/" + b.installments,fmtDate(b.dueDate)])
     )) + panel("Pagamentos avulsos", table(["Data", "Valor", "Referência"], rows("payments").map(p => [fmtDate(p.date), money(p.amount), e(p.note)])));
     if (can("payments")) $("#add").onclick = () => add("payments");
     return;
