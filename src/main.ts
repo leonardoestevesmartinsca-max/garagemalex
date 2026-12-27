@@ -306,6 +306,12 @@ async function load() {
     side.classList.toggle(innerWidth <= 760 ? "open" : "hidden");
     if (innerWidth <= 760) document.body.classList.toggle("drawer-open", side.classList.contains("open"));
   };
+  document.querySelectorAll<HTMLAnchorElement>("aside nav a").forEach(link => {
+    link.onclick = () => {
+      document.querySelector("aside")?.classList.remove("open");
+      document.body.classList.remove("drawer-open");
+    };
+  });
   $("#exit").onclick = () => db.logout();
   try {
     const keys = (deps[page] || collections).filter(allowed).filter((key) => key !== "invites" || db.role === "admin");
@@ -1806,9 +1812,34 @@ document.addEventListener("click", (ev) => {
   if (b) action(b.dataset.act!, b.dataset.id!);
 });
 window.addEventListener("hashchange", () => {
+  document.querySelector("aside")?.classList.remove("open");
+  document.body.classList.remove("drawer-open");
   offset = 0;
   load();
 });
+let edgeTouch: {x: number; y: number} | null = null;
+document.addEventListener("touchstart", event => {
+  if (innerWidth <= 760 && event.touches.length === 1) {
+    const touch = event.touches[0];
+    if (touch.clientX <= 22 || document.body.classList.contains("drawer-open")) edgeTouch = {x: touch.clientX, y: touch.clientY};
+    else edgeTouch = null;
+  }
+}, {passive: true});
+document.addEventListener("touchend", event => {
+  if (!edgeTouch || !event.changedTouches.length) return;
+  const touch = event.changedTouches[0];
+  const dx = touch.clientX - edgeTouch.x;
+  const dy = Math.abs(touch.clientY - edgeTouch.y);
+  edgeTouch = null;
+  if (dy > 70) return;
+  if (dx > 65 && touch.clientX > 75) {
+    document.querySelector("aside")?.classList.add("open");
+    document.body.classList.add("drawer-open");
+  } else if (dx < -65) {
+    document.querySelector("aside")?.classList.remove("open");
+    document.body.classList.remove("drawer-open");
+  }
+}, {passive: true});
 db.observe(gate);
 function importDialog() {
   const d = document.createElement("dialog");
