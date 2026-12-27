@@ -1338,6 +1338,18 @@ function grid() {
   const lines = data.slice(offset, offset + 25).map((r) => {
     const cells = visible.map((field) => cell(r, field));
     const buttons = [];
+    if (page === "assets" && cells.length) {
+      const href = "#/frota/" + encodeURIComponent(r.id);
+      cells[0] =
+        '<a class="asset-open-link" href="' +
+        e(href) +
+        '" aria-label="Abrir histórico do ativo ' +
+        e(r.plate) +
+        '">' +
+        cells[0] +
+        "</a>";
+      buttons.push(button("detail", r.id, "Ver histórico"));
+    }
     if (page === "purchases") {
       cells.push(
         e((r.orderRef || r.id).slice(0, 8)),
