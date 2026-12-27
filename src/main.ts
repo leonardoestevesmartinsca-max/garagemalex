@@ -280,7 +280,6 @@ async function load() {
   app.innerHTML =
     '<div class="layout"><aside>' +
     brand +
-    '<a class="brand brand-link" href="#/dashboard">' + brand + '</a>' +
     "<nav>" +
     Object.keys(routes)
       .filter(allowed)
