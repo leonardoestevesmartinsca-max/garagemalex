@@ -2165,4 +2165,11 @@ function globalSearch() {
   };
 }
 
-setInterval(() => { if (active && page === "dashboard" && !document.querySelector("dialog[open]")) void load(); }, 60000);
+let reminderDay = today();
+setInterval(() => {
+  const day = today();
+  if (active && day !== reminderDay && !document.querySelector("dialog[open]")) {
+    reminderDay = day;
+    void load();
+  }
+}, 60000);
