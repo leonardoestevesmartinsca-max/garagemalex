@@ -412,49 +412,80 @@ html[data-theme="dark"] .error { color: #ffaca5; }
   .header-brand { margin-right:auto; }
 }
 
-/* Aparência Glass solicitada para todos os botões. */
+/* Glass aplicado aos botões existentes e disponível como classe reutilizável. */
 button,
 .btn,
-.btn-glass {
+.btn-glass,
+.glass-button {
   position: relative;
   isolation: isolate;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  padding: 14px 28px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #ffffff;
   border-radius: 16px;
-  -webkit-backdrop-filter: blur(14px) saturate(150%);
-  backdrop-filter: blur(14px) saturate(150%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 8px 24px rgba(0, 0, 0, 0.18);
-  transition: transform .16s ease, box-shadow .16s ease, background .16s ease;
+  cursor: pointer;
+  overflow: hidden;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.06) 100%);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-top-color: rgba(255, 255, 255, 0.55);
+  border-left-color: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25), inset 0 1px 1px rgba(255, 255, 255, 0.6), inset 0 -1px 2px rgba(0, 0, 0, 0.15);
+  transition: all 0.25s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+button::before,
+.btn::before,
+.btn-glass::before,
+.glass-button::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  top: 0;
+  left: -100%;
+  width: 60%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: skewX(-25deg);
+  transition: left 0.5s ease;
 }
 button:hover,
 .btn:hover,
-.btn-glass:hover {
-  background: rgba(255, 255, 255, 0.24);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 10px 28px rgba(0, 0, 0, 0.2);
+.btn-glass:hover,
+.glass-button:hover {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.1) 100%);
+  transform: translateY(-2px);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3), inset 0 1px 2px rgba(255, 255, 255, 0.8);
   filter: none;
 }
+button:hover::before,
+.btn:hover::before,
+.btn-glass:hover::before,
+.glass-button:hover::before { left: 150%; }
 button:active,
 .btn:active,
-.btn-glass:active { transform: translateY(1px) scale(.98); box-shadow: inset 0 2px 5px rgba(20,55,39,.14), 0 2px 7px rgba(20,55,39,.12); }
+.btn-glass:active,
+.glass-button:active {
+  transform: translateY(0) scale(0.98);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2), inset 0 1px 1px rgba(255, 255, 255, 0.4);
+}
 button:focus-visible,
-.btn:focus-visible { outline: 3px solid #548b68; outline-offset: 3px; }
-button:disabled { opacity: .55; box-shadow: none; }
+.btn:focus-visible,
+.btn-glass:focus-visible,
+.glass-button:focus-visible { outline: 3px solid #548b68; outline-offset: 3px; }
+button:disabled { opacity: .55; box-shadow: none; cursor: not-allowed; }
 html[data-theme="dark"] button,
 html[data-theme="dark"] .btn,
-html[data-theme="dark"] .btn-glass {
-  color: #e9f5ed;
-  background: linear-gradient(145deg, rgba(95,133,112,.52), rgba(40,69,55,.72));
-  border-color: rgba(202,230,211,.22);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 5px 16px rgba(0,0,0,.25);
+html[data-theme="dark"] .btn-glass,
+html[data-theme="dark"] .glass-button {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.06) 100%);
 }
-html[data-theme="dark"] button:hover,
-html[data-theme="dark"] .btn:hover,
-html[data-theme="dark"] .btn-glass:hover { background: rgba(255, 255, 255, 0.24); }
 @media (prefers-reduced-motion: reduce) {
-  button, .btn { transition: none; }
+  button, .btn, .btn-glass, .glass-button { transition: none; }
+  button::before, .btn::before, .btn-glass::before, .glass-button::before { transition: none; }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  button, .btn, .btn-glass { background: #3c7056; }
-  html[data-theme="dark"] button, html[data-theme="dark"] .btn, html[data-theme="dark"] .btn-glass { background: #2c4b3a; }
+  button, .btn, .btn-glass, .glass-button { background: #32664d; }
 }
