@@ -310,7 +310,7 @@ export async function importFleet(data: Record<string, any>[]) {
     );
   });
 }
-export async function purchaseLines(lines: Record<string, any>[], supplierName?: string) {
+export async function purchaseLines(lines: Record<string, any>[], supplierName?: string, terms?: {responsible: string; installments: number; dueDate: string}) {
   const batch = writeBatch(db!),
     orderRef = doc(base("purchases")).id;
   if (supplierName !== undefined) {
@@ -319,14 +319,33 @@ export async function purchaseLines(lines: Record<string, any>[], supplierName?:
     batch.set(supplier, {name: supplierName, contact: "", city: "", taxId: "", ...created()});
     lines = lines.map(row => ({...row, supplierId: supplier.id}));
   }
-  for (const row of lines)
-    batch.set(doc(base("purchases")), {
+  if (terms && (!terms.responsible.trim() || !Number.isInteger(terms.installments) || terms.installments < 1 || terms.installments > 36 || !/^\d{4}-\d{2}-\d{2}$/.test(terms.dueDate))) throw Error("Confira responsável, vencimento e parcelas (1 a 36).");
+  for (const row of lines) {
+    const purchaseRef = doc(base("purchases"));
+    batch.set(purchaseRef, {
       ...row,
       orderRef,
       received: 0,
       lastMove: "",
       ...created(),
     });
+    if (terms) {
+      const total = row.qty * row.unitCost - (row.discount || 0) + (row.freight || 0);
+      if (total < terms.installments) throw Error("O valor deve permitir parcelas de pelo menos um centavo.");
+      const [year, month, day] = terms.dueDate.split("-").map(Number);
+      for (let i = 0; i < terms.installments; i++) {
+        const date = new Date(Date.UTC(year, month - 1 + i, 1));
+        const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+        date.setUTCDate(Math.min(day, lastDay));
+        batch.set(doc(base("payables")), {
+          purchaseId: purchaseRef.id, supplierName: row.supplierName, responsible: terms.responsible,
+          amount: Math.floor(total / terms.installments) + (i < total % terms.installments ? 1 : 0),
+          installment: i + 1, installments: terms.installments, dueDate: date.toISOString().slice(0,10),
+          paid: false, ...created()
+        });
+      }
+    }
+  }
   await batch.commit();
 }
 

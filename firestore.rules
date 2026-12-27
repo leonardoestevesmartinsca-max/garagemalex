@@ -172,6 +172,18 @@ service cloud.firestore {
           resource.data.status == 'aberta' && request.resource.data.status == 'encerrada' &&
           request.resource.data.closedDate >= resource.data.date && request.resource.data.resolution.size() > 0;
       }
+      match /payables/{id} {
+        function valid(d) {
+          return fields(d,['purchaseId','supplierName','responsible','amount','installment','installments','dueDate','paid']) &&
+            key(d.purchaseId) && existsAfter(pathFor('purchases',d.purchaseId)) &&
+            label(d.supplierName) && label(d.responsible) && num(d.amount,999999999999) &&
+            d.amount > 0 && num(d.installments,12) && d.installments > 0 &&
+            num(d.installment,d.installments) && d.installment > 0 && date(d.dueDate) && d.paid is bool;
+        }
+        allow read: if commercial();
+        allow create: if purchasing() && created(request.resource.data) && valid(request.resource.data) && request.resource.data.paid == false;
+        allow update: if allowed(['admin','financeiro']) && changed(['paid']) && valid(request.resource.data);
+      }
       match /payments/{id} {
         function valid(d) {
           return fields(d,['purchaseId','orderId','date','amount','note','refunded','lastRefund']) &&

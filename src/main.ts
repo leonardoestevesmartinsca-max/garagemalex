@@ -65,6 +65,7 @@ const allowed = (k: string) =>
     "inventoryControls",
     "warrantyClaims",
     "refunds",
+    "payables",
   ].includes(k));
 const label = (k: string, id: string) => {
   const r = item(k, id);
@@ -215,6 +216,7 @@ const collections = [
   "warrantyClaims",
   "refunds",
   "invites",
+  "payables",
 ];
 const deps: Record<string, string[]> = {
   assets: [
@@ -260,7 +262,7 @@ const deps: Record<string, string[]> = {
     "warrantyClaims",
     "settings",
   ],
-  payments: ["payments", "orders", "purchases", "refunds"],
+  payments: ["payables", "payments", "orders", "purchases", "refunds"],
   settings: ["settings","invites"],
   members: ["members"],
 };
@@ -559,6 +561,11 @@ const button = (act: string, id: string, title: string) =>
   title +
   "</button>";
 function action(act: string, id: string) {
+  if (act === "payBill") {
+    const bill = item("payables", id);
+    if (bill && confirm("Confirmar alteração do pagamento?")) db.edit("payables", id, {paid: !bill.paid}).then(load).catch(x => alert(err(x)));
+    return;
+  }
   if (act === "editMember" && db.role === "admin") {
     const member = item("members", id);
     if (!member) return;
@@ -1463,7 +1470,11 @@ function render() {
     main.innerHTML = assetDetails();
     return;
   }
-  const head =
+  const soon = new Date();
+  soon.setDate(soon.getDate() + 7);
+  const bills = rows("payables").filter(b => !b.paid && b.dueDate <= soon.toISOString().slice(0,10));
+  const dueNotice = bills.length ? '<p class="notice" role="status">' + bills.length + ' conta(s) vencida(s) ou com vencimento nos próximos 7 dias. Consulte Pagamentos.</p>' : "";
+  const head = dueNotice +
     '<span class="eyebrow">Central de operações</span><div class="toolbar"><h1>' +
     titles[page] +
     "</h1>" +
@@ -1521,6 +1532,19 @@ function render() {
       $("#csv").onclick = () => reportFile(true);
       $("#json").onclick = () => reportFile(false);
     }
+    return;
+  }
+  if (page === "payments") {
+    main.innerHTML = head + panel("Contas a pagar", table(
+      ["Fornecedor", "Responsável", "Valor", "Condição", "Vencimento", "Situação", "Ação"],
+      rows("payables").sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [
+        e(b.supplierName), e(b.responsible), money(b.amount),
+        b.installments === 1 ? "À vista" : b.installment + "/" + b.installments,
+        fmtDate(b.dueDate), b.paid ? "Pago" : "Em aberto",
+        ["admin","financeiro"].includes(db.role) ? button("payBill", b.id, b.paid ? "Marcar não pago" : "Marcar pago") : ""
+      ])
+    )) + panel("Pagamentos avulsos", table(["Data", "Valor", "Referência"], rows("payments").map(p => [fmtDate(p.date), money(p.amount), e(p.note)])));
+    if (can("payments")) $("#add").onclick = () => add("payments");
     return;
   }
   if (page === "members") {
@@ -1827,6 +1851,11 @@ function purchaseDialog() {
   const shared = forms.purchases.filter(([k]) =>
     ["supplierId", "invoice", "date"].includes(k),
   );
+  const paymentFields: Field[] = [
+    ["responsible", "Responsável pela compra", "text"],
+    ["installments", "Parcelas (1 para à vista, até 12)", "positive"],
+    ["dueDate", "Vencimento / primeira parcela", "date"]
+  ];
   const lineFields: Field[] = [
     ...forms.purchases.filter(([k]) => !shared.some((f) => f[0] === k)),
     ["discount", "Desconto da linha (R$)", "money"],
@@ -1834,7 +1863,7 @@ function purchaseDialog() {
   ];
   d.innerHTML =
     '<h2>Novo pedido de compra</h2><form><div class="fields">' +
-    shared.map((f) => fieldHTML(f)).join("") +
+    shared.map((f) => fieldHTML(f)).join("") + paymentFields.map(f => fieldHTML(f, f[0] === "installments" ? 1 : f[0] === "responsible" ? db.email : undefined)).join("") +
     '</div><div id="lines"></div><button class="link" type="button" id="another">+ Adicionar item</button><p id="total"></p><p class="error" role="alert"></p><div class="actions"><button>Registrar pedido</button><button class="link" type="button" id="back">Voltar</button></div></form>';
   const supplier = d.querySelector<HTMLSelectElement>('[name=supplierId]')!;
   supplier.add(new Option("Cadastrar novo fornecedor…", "__novo"));
@@ -1929,12 +1958,14 @@ function purchaseDialog() {
       const name = supplierName.value.trim();
       const known = supplier.value === "__novo" && rows("suppliers").find(r => r.name.toLowerCase() === name.toLowerCase());
       if (known) context.supplierId = known.id;
+      const terms = values(f, paymentFields);
+      if (Number(terms.installments) > 12) throw Error("Informe até 12 parcelas.");
       await db.purchaseLines(
         items.map((r) => ({
           ...context,
           ...r,
           supplierName: context.supplierId === "__novo" ? name : label("suppliers", String(context.supplierId)),
-        })), context.supplierId === "__novo" ? name : undefined,
+        })), context.supplierId === "__novo" ? name : undefined, terms as {responsible: string; installments: number; dueDate: string},
       );
       d.close();
       await load();
@@ -2133,3 +2164,5 @@ function globalSearch() {
     if (ev.key === "Enter") search();
   };
 }
+
+setInterval(() => { if (active && page === "dashboard" && !document.querySelector("dialog[open]")) void load(); }, 60000);
