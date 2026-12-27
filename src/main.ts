@@ -792,15 +792,23 @@ function action(act: string, id: string) {
     modal("Editar cadastro", fields, (v) => db.edit(page, id, v), r);
   }
 }
-function table(headers: string[], lines: (string | number)[][]) {
+function table(
+  headers: string[],
+  lines: (string | number)[][],
+  rowAttributes: string[] = [],
+) {
   return (
     '<div class="scroll"><table><thead><tr>' +
     headers.map((h) => '<th scope="col">' + e(h) + "</th>").join("") +
     "</tr></thead><tbody>" +
     lines
       .map(
-        (line) =>
-          "<tr>" + line.map((v) => "<td>" + v + "</td>").join("") + "</tr>",
+        (line, i) =>
+          "<tr" +
+          (rowAttributes[i] || "") +
+          ">" +
+          line.map((v) => "<td>" + v + "</td>").join("") +
+          "</tr>",
       )
       .join("") +
     "</tbody></table></div>" +
@@ -1403,6 +1411,16 @@ function grid() {
     table(
       [...visible.map((x) => x[1]), ...(extras[page] || []), "Ações"],
       lines,
+      page === "assets"
+        ? data.slice(offset, offset + 25).map(
+            (r) =>
+              ' data-act="detail" data-id="' +
+              e(r.id) +
+              '" tabindex="0" role="link" aria-label="Abrir histórico do ativo ' +
+              e(r.plate) +
+              '"',
+          )
+        : [],
     ) +
     '<div class="pager"><button id="prev" ' +
     (!offset ? "disabled" : "") +
@@ -1809,6 +1827,15 @@ function render() {
 document.addEventListener("click", (ev) => {
   const b = (ev.target as HTMLElement).closest<HTMLElement>("[data-act]");
   if (b) action(b.dataset.act!, b.dataset.id!);
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter" && ev.key !== " ") return;
+  const row = (ev.target as HTMLElement).closest<HTMLTableRowElement>(
+    'tr[data-act="detail"]',
+  );
+  if (!row) return;
+  ev.preventDefault();
+  action("detail", row.dataset.id!);
 });
 window.addEventListener("hashchange", () => {
   document.querySelector("aside")?.classList.remove("open");

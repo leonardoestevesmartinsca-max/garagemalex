@@ -232,6 +232,15 @@ table {
   width: 100%;
   text-align: left;
 }
+tr[data-act="detail"] {
+  cursor: pointer;
+}
+tr[data-act="detail"]:hover,
+tr[data-act="detail"]:focus-visible {
+  background: rgba(23, 79, 62, 0.08);
+  outline: 2px solid rgba(23, 79, 62, 0.35);
+  outline-offset: -2px;
+}
 th,
 td {
   padding: 11px;
