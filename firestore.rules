@@ -173,6 +173,7 @@ service cloud.firestore {
           request.resource.data.closedDate >= resource.data.date && request.resource.data.resolution.size() > 0;
       }
       match /payables/{id} {
+        allow update: if allowed(['admin']) && changed(['cancelled']) && request.resource.data.cancelled == true;
         function orderSource(d) {
           let orderPath = pathFor('orders',d.get('orderId',''));
           let itemPath = pathFor('externalItems',d.get('sourceId',''));
@@ -187,7 +188,7 @@ service cloud.firestore {
               order.labor > 0 && d.installment == 1 && d.installments == 1 && d.amount == order.labor));
         }
         function valid(d) {
-          return fields(d,['purchaseId','orderId','sourceId','componentType','component','supplierName','responsible','amount','installment','installments','dueDate','paid']) &&
+          return fields(d,['cancelled','purchaseId','orderId','sourceId','componentType','component','supplierName','responsible','amount','installment','installments','dueDate','paid']) &&
             ((key(d.get('purchaseId','')) && d.get('orderId','') == '' && existsAfter(pathFor('purchases',d.purchaseId))) || orderSource(d)) &&
             label(d.supplierName) && label(d.responsible) && num(d.amount,999999999999) &&
             d.amount > 0 && num(d.installments,12) && d.installments > 0 &&
@@ -197,7 +198,7 @@ service cloud.firestore {
         allow create: if created(request.resource.data) && valid(request.resource.data) && request.resource.data.paid == false &&
           ((purchasing() && key(request.resource.data.get('purchaseId','')) && request.resource.data.get('orderId','') == '') ||
            (orderSource(request.resource.data) && canExecute(getAfter(pathFor('orders',request.resource.data.orderId)).data)));
-        allow update: if allowed(['admin','financeiro']) && changed(['paid']) && valid(request.resource.data);
+        allow update: if allowed(['admin','financeiro']) && !resource.data.get('cancelled',false) && changed(['paid']) && valid(request.resource.data);
       }
       match /payments/{id} {
         function valid(d) {
@@ -232,7 +233,14 @@ service cloud.firestore {
       // affected document independently checks its delta. Both sides guard against
       // partial commits, duplicate postings and substitution of an unrelated lot.
       function freshMove(id) { return key(id) && !exists(pathFor('movements',id)); }
+      function auditedChange(id, d) {
+        let logPath = pathFor('deletionLogs',d.get('lastAuditId',''));
+        return key(d.get('lastAuditId','')) && !exists(logPath) &&
+          getAfter(logPath).data.targetId == id &&
+          getAfter(logPath).data.actor == request.auth.token.email;
+      }
       match /purchases/{id} {
+        allow update: if allowed(['admin']) && changed(['deleted','cancelled','lastAuditId']) && auditedChange(id,request.resource.data) && (request.resource.data.get('deleted',false) == true || request.resource.data.get('cancelled',false) == true);
         function valid(d) {
           return fields(d,['partId','supplierId','brand','qty','received','unitCost','date','invoice','warranty','lastMove','orderRef','discount','freight','supplierName']) &&
             key(d.partId) && key(d.supplierId) && txt(d.brand,250) && num(d.qty,1000000) && d.qty > 0 &&
@@ -355,13 +363,29 @@ service cloud.firestore {
       }
       match /deletionLogs/{id} {
         allow read: if allowed(['admin']);
-        allow create: if allowed(['admin']) && created(request.resource.data) && fields(request.resource.data,['orderId','sequence','reason','actor']) && request.resource.data.orderId == id && label(request.resource.data.reason) && get(pathFor('orders',id)).data.get('deleted',false) == false && getAfter(pathFor('orders',id)).data.deleted == true;
+        allow create: if allowed(['admin']) && created(request.resource.data) &&
+          fields(request.resource.data,['kind','action','targetId','name','eventDate','reason','supplier','amountPaid','actor']) &&
+          label(request.resource.data.reason) && label(request.resource.data.name) && date(request.resource.data.eventDate);
+        allow update: if allowed(['admin']) && changed(['action']) && resource.data.action == 'reset_iniciado' && request.resource.data.action == 'reset_concluido';
+      }
+      match /refundRequests/{id} {
+        allow read: if commercial();
+        allow update: if allowed(['admin']) && resource.data.status == 'pendente' &&
+          request.resource.data.status == 'concluido' && changed(['status']);
+        allow create: if allowed(['admin']) && created(request.resource.data) &&
+          fields(request.resource.data,['kind','action','targetId','name','eventDate','reason','supplier','amountPaid','actor','status']) &&
+          request.resource.data.action == 'estorno' && request.resource.data.status == 'pendente' &&
+          request.resource.data.amountPaid > 0 && label(request.resource.data.reason);
+      }
+      match /{collection}/{id} {
+        allow delete: if allowed(['admin']) && collection in ['assets','parts','suppliers','purchases','lots','movements','orders','plans','warranties','payments','externalItems','reservations','inventoryControls','warrantyClaims','refunds','payables','refundRequests','counters'];
       }
       match /orders/{id} {
+        allow update: if allowed(['admin']) && changed(['deleted','cancelled','lastAuditId']) && auditedChange(id,request.resource.data) && (request.resource.data.get('deleted',false) == true || request.resource.data.get('cancelled',false) == true);
         allow update: if allowed(['admin']) && resource.data.status == 'cancelada' && resource.data.get('deleted',false) == false && request.resource.data.deleted == true && changed(['deleted']) && !exists(pathFor('deletionLogs',id)) && getAfter(pathFor('deletionLogs',id)).data.orderId == id;
 
         function valid(d) {
-          return fields(d,['sequence','deleted','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty']) &&
+          return fields(d,['sequence','deleted','cancelled','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty']) &&
             key(d.assetId) && d.type in ['preventiva','corretiva','troca_oleo','revisao','inspecao','outro'] && d.status in ['aberta','agendada','em_execucao','concluida','cancelada'] && date(d.date) &&
             (label(d.executor) || (d.executor == '' && label(d.executorName))) && km(d.get('entryKm',-1)) && km(d.get('exitKm',-1)) &&
             (d.get('exitKm',-1) == -1 || d.exitKm >= d.get('entryKm',-1)) && txt(d.get('notes',''),2000) &&
@@ -427,7 +451,7 @@ service cloud.firestore {
             c.kind in ['reserva','liberacao'] && changed(['reservedUnits','lastReservation']) &&
             d.reservedUnits == resource.data.get('reservedUnits',0) + (c.kind == 'reserva' ? c.qty : -c.qty);
         }
-        allow update: if activeOrder(resource.data.status) && valid(request.resource.data) &&
+        allow update: if activeOrder(resource.data.status) && !resource.data.get('deleted',false) && !resource.data.get('cancelled',false) && valid(request.resource.data) &&
           request.resource.data.updatedAt == request.time && request.resource.data.updatedBy == request.auth.uid &&
           (request.resource.data.get('lastReservation','') != resource.data.get('lastReservation','')
             ? reservationChange(request.resource.data)

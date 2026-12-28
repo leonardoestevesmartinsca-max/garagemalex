@@ -36,7 +36,7 @@ let registering = false,
   offset = 0,
   sortKey = "",
   reverse = false;
-const rows = (k: string) => cache[k] || [];
+const rows = (k: string) => (cache[k] || []).filter(r => !r.deleted && !r.cancelled);
 const item = (k: string, id: string) => rows(k).find((r) => r.id === id);
 const can = (k: string) =>
   db.role === "admin" || writeRoles[k]?.includes(db.role);
@@ -53,6 +53,7 @@ const allowed = (k: string) =>
     "warrantyClaims",
     "refunds",
     "payables",
+    "refundRequests",
   ].includes(k));
 const label = (k: string, id: string) => {
   const r = item(k, id);
@@ -205,6 +206,7 @@ const collections = [
   "refunds",
   "invites",
   "payables",
+  "refundRequests",
 ];
 const deps: Record<string, string[]> = {
   assets: [
@@ -253,7 +255,7 @@ const deps: Record<string, string[]> = {
   payments: ["payables", "payments", "orders", "purchases", "refunds"],
   settings: ["settings","invites"],
   members: ["members"],
-  deletionLogs: ["deletionLogs"],
+  deletionLogs: ["deletionLogs", "refundRequests"],
 };
 async function load() {
   if (!active) return;
@@ -392,7 +394,7 @@ function fieldHTML([key, title, type, options]: Field, value?: any) {
       '<input name="' +
       key +
       '" type="' +
-      (numeric
+      (type === "password" ? "password" : numeric
         ? "number"
         : date
           ? "date"
@@ -569,7 +571,27 @@ const button = (act: string, id: string, title: string) =>
   title +
   "</button>";
 function action(act: string, id: string) {
-  if (act === "deleteOrder") { modal("Excluir OS cancelada", [["reason", "Motivo da exclusão", "text"]], v => db.archiveOrder(id, v.reason)); return; }
+  if (act === "settleRefund") {
+    if (confirm("Confirma que o valor já foi devolvido?"))
+      void db.settleRefund(id).then(load).catch(x => alert(err(x)));
+    return;
+  }
+  if (act === "deleteOrder" || act === "deletePurchase" || act === "cancelOrder" || act === "cancelPurchase") {
+    const kind = act.endsWith("Order") ? "orders" : "purchases";
+    const operation = act.startsWith("delete") ? "excluir" : "cancelar";
+    const record = item(kind,id);
+    modal((operation === "excluir" ? "Excluir lançamento errado ou duplicado" : "Cancelar serviço ou compra") + " · " + label(kind,id), [
+      ["name","Nome do responsável","text"],["date","Data","date"],["reason","Motivo","text"],
+      ["supplier","Fornecedor ou oficina","text"],["amountPaid","Valor já pago (R$)","money"]
+    ], v => db.changeRecord(kind,id,operation,v as db.AuditForm),
+    {supplier:record?.supplierName || record?.executorName || record?.location || "Não informado",amountPaid:0});
+    return;
+  }
+  if (act === "resetAll") {
+    modal("Reset geral dos registros operacionais",[["name","Seu nome","text"],["reason","Motivo","text"],["password","Confirme sua senha do Firebase","password"]],
+      async v => { if (!confirm("Apagar todos os registros operacionais? Usuários e permissões serão mantidos.")) return; await db.resetOperations(v.name,v.reason,v.password); location.hash="/dashboard"; });
+    return;
+  }
   if (act === "payBill") {
     const bill = item("payables", id);
     if (bill && confirm("Confirmar alteração do pagamento?")) db.edit("payables", id, {paid: !bill.paid}).then(load).catch(x => alert(err(x)));
@@ -885,6 +907,7 @@ function overview() {
     ["Preventivas devidas", overdue.length, "agenda"],
     ["Peças abaixo do mínimo", low.length, "estoque"],
   ];
+  if (db.role === "admin") metrics.push(["Estorno", rows("refundRequests").filter(r => r.status === "pendente").length, "exclusoes"]);
   if (allowed("reports"))
     metrics.push(
       [
@@ -1351,7 +1374,7 @@ function grid() {
     const cells = visible.map((field) => cell(r, field));
     const buttons = [];
     if (page === "orders") cells.unshift(e(label("orders", r.id)));
-    if (page === "orders" && db.role === "admin" && r.status === "cancelada") buttons.push(button("deleteOrder", r.id, "Excluir"));
+
     if (page === "assets" && cells.length) {
       const href = "#/frota/" + encodeURIComponent(r.id);
       cells[0] =
@@ -1365,6 +1388,7 @@ function grid() {
       buttons.push(button("detail", r.id, "Ver histórico"));
     }
     if (page === "purchases") {
+      if (db.role === "admin") buttons.push(button("deletePurchase",r.id,"Excluir erro"),button("cancelPurchase",r.id,"Cancelar"));
       cells.push(
         e((r.orderRef || r.id).slice(0, 8)),
         r.received + " / " + r.qty,
@@ -1374,6 +1398,7 @@ function grid() {
         buttons.push(button("receive", r.id, "Receber"));
     }
     if (page === "orders") {
+      if (db.role === "admin") buttons.push(button("deleteOrder",r.id,"Excluir erro"),button("cancelOrder",r.id,"Cancelar"));
       cells.push(
         e(display(r.status)),
         money(r.materials),
@@ -1390,8 +1415,7 @@ function grid() {
       if (can("orders") && isOpen(r.status)) {
         if (r.status !== "em_execucao")
           buttons.push(button("start", r.id, "Iniciar"));
-        if (!r.lastMove && !r.lastExternalId)
-          buttons.push(button("cancelOS", r.id, "Cancelar"));
+
       }
     }
     if (page === "plans") {
@@ -1612,7 +1636,12 @@ function render() {
     if (can("payments")) $("#add").onclick = () => add("payments");
     return;
   }
-  if (page === "deletionLogs" && db.role === "admin") { main.innerHTML = head + panel("Exclusões de ordens de serviço", table(["OS", "Responsável", "Data", "Motivo"], rows("deletionLogs").map(r => [r.sequence ? String(r.sequence).padStart(4,"0") : r.orderId, e(r.actor), e(r.createdAt?.toDate?.().toLocaleString("pt-BR") || "—"), e(r.reason)]))); return; }
+  if (page === "deletionLogs" && db.role === "admin") {
+    main.innerHTML = head + panel("Histórico de exclusões e cancelamentos", table(["Ação","Tipo","Registro","Responsável","Data","Motivo","Valor pago"],rows("deletionLogs").map(r => [e(r.action || "excluir"),e(r.kind || "orders"),e(r.targetId || r.orderId),e(r.name || r.actor),e(r.eventDate || "—"),e(r.reason),money(r.amountPaid || 0)]))) +
+      panel("Estorno",table(["Registro","Fornecedor ou oficina","Valor","Situação","Ação"],rows("refundRequests").map(r => [e(r.targetId),e(r.supplier),money(r.amountPaid),e(r.status),r.status === "pendente" ? button("settleRefund",r.id,"Confirmar devolução") : ""]))) +
+      panel("Reset geral",'<p>Apaga frota, ordens, compras, estoque, pagamentos e demais registros operacionais. Usuários, permissões e este log permanecem.</p><button data-act="resetAll" type="button">Resetar registros operacionais</button>');
+    return;
+  }
   if (page === "members") {
     main.innerHTML = head + panel("Usuários", '<p>Altere a função e o acesso de cada usuário. As permissões seguem a função selecionada.</p>' + table(["E-mail", "Função", "Acesso", "Ação"], rows("members").map((member) => [e(member.email || "—"), e(display(member.role)), member.active ? "Ativo" : "Desativado", button("editMember", member.id, "Editar permissões")])));
     return;

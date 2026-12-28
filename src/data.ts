@@ -10,6 +10,8 @@ import {
   reload,
   sendPasswordResetEmail,
   signOut,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
   type User,
 } from "firebase/auth";
 import {
@@ -28,6 +30,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  deleteDoc,
   type QueryConstraint,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
@@ -490,6 +493,74 @@ export async function archiveOrder(id: string, reason: string) {
     tx.update(target, {deleted: true, ...updated()});
     tx.set(ref("deletionLogs", id), {orderId:id, sequence:order.sequence || 0, reason:reason.trim(), actor:email, ...created()});
   });
+}
+
+export type AuditForm = { name: string; date: string; reason: string; supplier: string; amountPaid: number };
+const auditData = (kind: string, action: string, id: string, form: AuditForm) => ({
+  kind, action, targetId: id, name: form.name.trim(), eventDate: form.date,
+  reason: form.reason.trim(), supplier: form.supplier.trim(), amountPaid: form.amountPaid,
+  actor: email, ...created(),
+});
+export async function changeRecord(kind: "orders" | "purchases", id: string, action: "excluir" | "cancelar", form: AuditForm) {
+  if (role !== "admin") throw Error("Apenas o administrador pode confirmar esta ação.");
+  if (!form.name.trim() || !form.reason.trim() || !form.supplier.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(form.date) || form.amountPaid < 0)
+    throw Error("Preencha responsável, data, motivo, fornecedor ou oficina e valor pago.");
+  const bills = (await list("payables")).filter(b => (kind === "orders" ? b.orderId : b.purchaseId) === id);
+  const payments = (await list("payments")).filter(p => (kind === "orders" ? p.orderId : p.purchaseId) === id);
+  const activeStockMoves = kind === "orders"
+    ? (await list("movements", [where("orderId", "==", id)]))
+        .filter(m => m.kind === "consumo" && m.qty > (m.reversed || 0))
+    : [];
+  const paid = bills.filter(b => b.paid).reduce((sum,b) => sum+b.amount,0) + payments.reduce((sum,p) => sum+p.amount-(p.refunded||0),0);
+  if (paid !== form.amountPaid) throw Error("O valor pago deve corresponder aos pagamentos registrados: " + (paid/100).toFixed(2).replace('.',',') + ".");
+  const target = ref(kind,id), log = doc(base("deletionLogs"));
+  const estorno = doc(base("refundRequests"));
+  await runTransaction(db!, async tx => {
+    const original = (await tx.get(target)).data();
+    if (!original || original.deleted || original.cancelled) throw Error("Registro já encerrado.");
+    if (kind === "purchases" && original.received > 0) throw Error("Devolva as peças recebidas antes de excluir ou cancelar a compra.");
+    if (kind === "orders" && (activeStockMoves.length || original.materials || original.reservedUnits))
+      throw Error("Reverta as peças e reservas da OS antes de excluir ou cancelar.");
+    if (action === "excluir" && paid > 0) throw Error("Há valor pago. Use Cancelar para registrar o estorno.");
+    tx.update(target, { [action === "excluir" ? "deleted" : "cancelled"]: true, lastAuditId: log.id, ...updated() });
+    for (const bill of bills) {
+      if (action === "excluir") tx.delete(ref("payables",bill.id));
+      else tx.update(ref("payables",bill.id), {cancelled:true,...updated()});
+    }
+    tx.set(log,auditData(kind,action,id,form));
+    if (action === "cancelar" && paid > 0) tx.set(estorno,{...auditData(kind,"estorno",id,form),status:"pendente"});
+  });
+}
+export async function settleRefund(id: string) {
+  if (role !== "admin") throw Error("Apenas o administrador pode confirmar o estorno.");
+  await runTransaction(db!, async tx => {
+    const target = ref("refundRequests",id), entry = (await tx.get(target)).data();
+    if (!entry || entry.status !== "pendente") throw Error("Estorno indisponível.");
+    tx.update(target,{status:"concluido",...updated()});
+    tx.set(doc(base("deletionLogs")), auditData(entry.kind,"estorno_concluido",entry.targetId,{
+      name:entry.name,date:entry.eventDate,reason:entry.reason,supplier:entry.supplier,amountPaid:entry.amountPaid,
+    }));
+  });
+}
+const resetCollections = ["assets","parts","suppliers","purchases","lots","movements","orders","plans","warranties","payments","externalItems","reservations","inventoryControls","warrantyClaims","refunds","payables","refundRequests"];
+export async function resetOperations(name: string, reason: string, password: string) {
+  if (role !== "admin" || !name.trim() || !reason.trim() || !password) throw Error("Preencha nome, motivo e senha.");
+  const user = auth?.currentUser;
+  if (!user?.email) throw Error("Entre novamente na conta de administrador.");
+  await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email,password));
+  const log = doc(base("deletionLogs"));
+  await setDoc(log,{kind:"geral",action:"reset_iniciado",targetId:"geral",name:name.trim(),eventDate:new Date().toISOString().slice(0,10),reason:reason.trim(),supplier:"geral",amountPaid:0,actor:email,...created()});
+  for (const collectionName of resetCollections) {
+    const items = await list(collectionName);
+    for (let i=0;i<items.length;i+=300) {
+      const batch = writeBatch(db!);
+      for (const item of items.slice(i,i+300)) batch.delete(ref(collectionName,item.id));
+      await batch.commit();
+    }
+  }
+  if ((await getDocFromServer(ref("counters","orders"))).exists())
+    await deleteDoc(ref("counters","orders"));
+  await updateDoc(log,{action:"reset_concluido",...updated()});
 }
 
 export async function mechanics() {

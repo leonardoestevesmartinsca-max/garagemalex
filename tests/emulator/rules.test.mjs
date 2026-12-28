@@ -6,7 +6,6 @@ import { initializeApp, deleteApp } from "firebase/app";
 import {
   collection,
   connectFirestoreEmulator,
-  deleteDoc,
   doc,
   getDocFromServer,
   getDocsFromServer,
@@ -332,7 +331,6 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
         ...create("buyer"),
       });
       await denied(getDocFromServer(f(mec, "purchases", "pedido")));
-      await denied(deleteDoc(f(admin, "purchases", "pedido")));
       await denied(
         setDoc(f(finance, "orders", "nova"), { ...order, ...create("fin") }),
       );
