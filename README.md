@@ -50,3 +50,9 @@ O estoque admite reservas por OS, liberações e ajustes justificados. O finance
 ## Verificação técnica
 
 A suíte de regras exige Java 21 e Node 22. Use o comando do ensaio de homologação. Para usar a interface contra emuladores, inicie Auth e Firestore com `npx --yes firebase-tools@14.26.0 emulators:start --only auth,firestore --project demo-patio`. Em `.env.local`, configure `VITE_FIREBASE_PROJECT_ID=demo-patio`, `VITE_FIREBASE_API_KEY=demo`, `VITE_FIREBASE_APP_ID=demo`, o ID de empresa e `VITE_USE_EMULATORS=true`. Provisione a conta e o vínculo também nos emuladores. O modo emulado do navegador é restrito ao servidor de desenvolvimento.
+
+## Atualizações com registros existentes
+
+O app mantém uma versão de migração por empresa em `settings/schemaMigration`. Ao entrar, um administrador executa automaticamente as etapas pendentes. As etapas devem ser idempotentes: conferem o estado atual do documento antes de gravar e não alteram valores financeiros por inferência. A versão 1 marca contas antigas sem forma de pagamento como **Não informado**, preservando valor, vencimento, parcelas e situação de pagamento. Outros perfis continuam usando o app enquanto a migração roda.
+
+Para futuras alterações no formato dos dados, adicione uma nova etapa em `migrateExistingRecords()` em `src/data.ts`, aumente `schemaVersion` e atualize as regras do Firestore quando necessário. Publique as regras antes do novo app. A compatibilidade de leitura deve continuar tratando campos opcionais de registros anteriores. Uma atualização do código por si só não pode deduzir informações que nunca foram registradas.

@@ -108,6 +108,9 @@ function gate(state: string) {
   epoch++;
   if (active) {
     load();
+    if (db.role === "admin") void db.migrateExistingRecords().then(() => {
+      if (active) void load();
+    }).catch((error) => console.warn("Migração de registros pendente:", error));
     return;
   }
   app.innerHTML =
@@ -1666,12 +1669,12 @@ function render() {
       rows("payables").filter(b => !b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [
         e(b.supplierName), e(b.responsible), e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")), money(b.amount),
         b.installments === 1 ? "À vista" : b.installment + "/" + b.installments,
-        e(display(b.paymentMethod || "Não informado")), fmtDate(b.dueDate), b.paid ? "Pago" : "Em aberto",
+        e(b.paymentMethod === "nao_informado" ? "Não informado" : display(b.paymentMethod || "Não informado")), fmtDate(b.dueDate), b.paid ? "Pago" : "Em aberto",
         ["admin","financeiro"].includes(db.role) ? button("payBill", b.id, b.paid ? "Marcar não pago" : "Marcar pago") : ""
       ])
     )) + panel("Contas pagas", table(
       ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Parcela", "Forma", "Vencimento"],
-      rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [e(b.supplierName),e(b.responsible),e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")),money(b.amount),b.installment + "/" + b.installments,e(display(b.paymentMethod || "Não informado")),fmtDate(b.dueDate)])
+      rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [e(b.supplierName),e(b.responsible),e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")),money(b.amount),b.installment + "/" + b.installments,e(b.paymentMethod === "nao_informado" ? "Não informado" : display(b.paymentMethod || "Não informado")),fmtDate(b.dueDate)])
     )) + panel("Pagamentos avulsos", table(["Data", "Valor", "Referência"], rows("payments").map(p => [fmtDate(p.date), money(p.amount), e(p.note)])));
     if (can("payments")) $("#add").onclick = () => add("payments");
     return;

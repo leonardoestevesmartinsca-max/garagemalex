@@ -137,6 +137,36 @@ export function observe(callback: (state: string) => void) {
   });
 }
 export type Row = { id: string; [key: string]: any };
+// Cada mudança de estrutura recebe uma etapa idempotente. Nunca inferir valores financeiros.
+const schemaVersion = 1;
+let migrationTask: Promise<void> | null = null;
+export function migrateExistingRecords(): Promise<void> {
+  if (role !== "admin") return Promise.resolve();
+  if (migrationTask) return migrationTask;
+  migrationTask = (async () => {
+    const marker = ref("settings", "schemaMigration");
+    const current = await getDocFromServer(marker);
+    if (current.exists() && current.data().version >= schemaVersion) return;
+    // Versão 1: contas antigas não continham a forma de pagamento. O valor
+    // explícito evita assumir PIX, boleto ou qualquer meio que não foi informado.
+    const bills = await list("payables");
+    for (const bill of bills) {
+      if (bill.paymentMethod || bill.cancelled) continue;
+      await runTransaction(db!, async tx => {
+        const target = ref("payables", bill.id);
+        const snapshot = await tx.get(target);
+        if (!snapshot.exists() || snapshot.data().paymentMethod || snapshot.data().cancelled) return;
+        tx.update(target, {paymentMethod: "nao_informado", ...updated()});
+      });
+    }
+    await runTransaction(db!, async tx => {
+      const latest = await tx.get(marker);
+      if ((latest.data()?.version || 0) >= schemaVersion) return;
+      tx.set(marker, {version: schemaVersion, ...(latest.exists() ? updated() : created())}, {merge: true});
+    });
+  })().finally(() => { migrationTask = null; });
+  return migrationTask;
+}
 export async function list(
   c: string,
   filters: QueryConstraint[] = [],

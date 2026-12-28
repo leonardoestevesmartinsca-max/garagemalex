@@ -159,7 +159,12 @@ service cloud.firestore {
           return id == 'alerts' && fields(d,['nearDays','midDays','urgentDays']) &&
             num(d.nearDays,365) && num(d.midDays,d.nearDays) && num(d.urgentDays,d.midDays) && d.urgentDays >= 1;
         }
-        allow get: if (member() && id == 'alerts') || (allowed(['admin']) && id == 'resetSecurity');
+        function migrationMarker(d) {
+          return id == 'schemaMigration' && fields(d,['version']) && num(d.version,1000) && d.version > 0;
+        }
+        allow get: if (member() && id == 'alerts') || (allowed(['admin']) && id in ['resetSecurity','schemaMigration']);
+        allow create: if allowed(['admin']) && created(request.resource.data) && migrationMarker(request.resource.data);
+        allow update: if allowed(['admin']) && changed(['version']) && migrationMarker(request.resource.data) && request.resource.data.version > resource.data.version;
         allow list: if allowed(['admin']);
         allow create: if allowed(['admin']) && valid(request.resource.data) && created(request.resource.data);
         allow create: if allowed(['admin']) && created(request.resource.data) && resetSecret(request.resource.data);
@@ -207,7 +212,7 @@ service cloud.firestore {
         }
         function valid(d) {
           return fields(d,['cancelled','purchaseId','orderId','sourceId','componentType','component','supplierName','responsible','amount','installment','installments','dueDate','paymentMethod','paid']) &&
-            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao'] &&
+            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao','nao_informado'] &&
             ((key(d.get('purchaseId','')) && d.get('orderId','') == '' && existsAfter(pathFor('purchases',d.purchaseId))) || orderSource(d)) &&
             label(d.supplierName) && label(d.responsible) && num(d.amount,999999999999) &&
             d.amount > 0 && num(d.installments,12) && d.installments > 0 &&
@@ -217,6 +222,9 @@ service cloud.firestore {
         allow create: if created(request.resource.data) && valid(request.resource.data) && request.resource.data.paid == false &&
           ((purchasing() && key(request.resource.data.get('purchaseId','')) && request.resource.data.get('orderId','') == '') ||
            (orderSource(request.resource.data) && canExecute(getAfter(pathFor('orders',request.resource.data.orderId)).data)));
+        allow update: if allowed(['admin']) && !resource.data.get('cancelled',false) &&
+          resource.data.get('paymentMethod','') == '' && changed(['paymentMethod']) &&
+          request.resource.data.paymentMethod == 'nao_informado';
         allow update: if allowed(['admin','financeiro']) && !resource.data.get('cancelled',false) && changed(['paid']) && valid(request.resource.data);
       }
       match /payments/{id} {

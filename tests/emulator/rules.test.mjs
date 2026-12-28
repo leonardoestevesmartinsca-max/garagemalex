@@ -759,4 +759,20 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
     assert.equal((await getDocFromServer(bill)).get("amount"), 25000);
     await updateDoc(f(finance, "payables", "conta-os-inicial"), {paid: true, ...update("fin")});
   });
+  await t.test("Migração preserva valor e restringe mudanças ao admin", async () => {
+    const bill = f(buyer, "payables", "conta-legada");
+    await setDoc(bill, {
+      purchaseId: "pedido", supplierName: "Oficina", responsible: "Comprador",
+      amount: 12345, installment: 1, installments: 1,
+      dueDate: "2026-04-10", paid: false, ...create("buyer"),
+    });
+    await denied(updateDoc(bill, {paymentMethod: "nao_informado", ...update("buyer")}));
+    await updateDoc(f(admin, "payables", "conta-legada"), {paymentMethod: "nao_informado", ...update("adm")});
+    assert.equal((await getDocFromServer(f(admin, "payables", "conta-legada"))).get("amount"), 12345);
+    await denied(updateDoc(f(admin, "payables", "conta-legada"), {paymentMethod: "pix", ...update("adm")}));
+    const marker = f(admin, "settings", "schemaMigration");
+    await setDoc(marker, {version: 1, ...create("adm")});
+    await denied(updateDoc(marker, {version: 1, ...update("adm")}));
+    await updateDoc(marker, {version: 2, ...update("adm")});
+  });
 });
