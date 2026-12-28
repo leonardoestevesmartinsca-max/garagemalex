@@ -111,6 +111,9 @@ function gate(state: string) {
     if (db.role === "admin") void db.migrateExistingRecords().then(() => {
       if (active) void load();
     }).catch((error) => console.warn("Migração de registros pendente:", error));
+    if (["admin","gerente"].includes(db.role)) void db.reconcilePendingOrderBills().then(() => {
+      if (active) void load();
+    }).catch((error) => console.warn("Cobrança de OS pendente:", error));
     return;
   }
   app.innerHTML =
@@ -463,21 +466,6 @@ function modal(
     paymentTerms.addEventListener("change", refresh);
     refresh();
   }
-  const partSource = d.querySelector<HTMLSelectElement>('[name=partSource]');
-  if (partSource) {
-    const refresh = () => {
-      for (const name of ["initialLot", "initialQty", "officePartName", "officePartQty", "officePartUnitCost"]) {
-        const field = d.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${name}]`);
-        if (!field) continue;
-        const visible = ["initialLot", "initialQty"].includes(name)
-          ? partSource.value === "estoque" : partSource.value === "oficina";
-        field.parentElement!.hidden = !visible;
-        field.disabled = !visible;
-      }
-    };
-    partSource.addEventListener("change", refresh);
-    refresh();
-  }
   const f = d.querySelector("form")!;
   let dirty = false,
     busy = false;
@@ -528,30 +516,64 @@ function modal(
     }
   };
   d.showModal();
+  return d;
 }
 async function orderDialog(defaults: Record<string, any>) {
   const mechanics = await db.mechanics();
   cache.mechanics = mechanics.map(m => ({...m, name: m.name || m.email?.split("@")[0] || m.id}));
-  modal("Nova ordem de serviço", [...forms.orders,
+  const dialog = modal("Nova ordem de serviço", [...forms.orders,
     ["account", "Conta do mecânico (opcional)", "optRef", "mechanics"],
     ["paymentMethod", "Forma de pagamento", "select", "pix|dinheiro|transferencia|boleto|cartao"],
     ["installments", "Parcelas (1 para à vista, até 12)", "positive"],
     ["dueDate", "Vencimento / primeira parcela", "date"],
-    ["partSource", "Origem da peça", "select", "nenhuma|estoque|oficina"],
-    ["initialLot", "Peça do estoque", "optRef", "lots"],
-    ["initialQty", "Quantidade do estoque", "positive"],
-    ["officePartName", "Peça da oficina", "optional"],
-    ["officePartQty", "Quantidade da peça da oficina", "positive"],
-    ["officePartUnitCost", "Valor unitário da peça da oficina (R$)", "money"]
   ], async values => {
-    const {initialLot, initialQty, officePartName, officePartQty, officePartUnitCost, partSource, account, ...order} = values;
-    if (partSource === "estoque" && (!initialLot || initialQty < 1)) throw Error("Selecione a peça e a quantidade do estoque.");
-    if (partSource === "oficina" && (!officePartName || officePartQty < 1 || officePartUnitCost <= 0)) throw Error("Informe a peça, quantidade e valor da oficina.");
-    const officePart = partSource === "oficina" ? {name: officePartName, qty: officePartQty, unitCost: officePartUnitCost} : null;
+    const {account, ...order} = values;
+    const stock: {lotId: string; qty: number}[] = [];
+    const office: {name: string; qty: number; unitCost: number}[] = [];
+    for (const row of dialog.querySelectorAll<HTMLElement>(".os-part-row")) {
+      const qty = Number(row.querySelector<HTMLInputElement>(".part-qty")!.value);
+      if (!Number.isSafeInteger(qty) || qty < 1) throw Error("Informe a quantidade de cada peça.");
+      if (row.dataset.source === "estoque") {
+        const lotId = row.querySelector<HTMLSelectElement>(".part-lot")!.value;
+        if (!lotId || stock.some(p => p.lotId === lotId)) throw Error("Selecione peças diferentes do estoque em cada linha.");
+        stock.push({lotId, qty});
+      } else {
+        const name = row.querySelector<HTMLInputElement>(".part-name")!.value.trim();
+        const unitCost = Math.round(Number(row.querySelector<HTMLInputElement>(".part-price")!.value) * 100);
+        if (!name || !Number.isSafeInteger(unitCost) || unitCost < 1) throw Error("Informe o nome e o valor de cada peça da oficina.");
+        office.push({name, qty, unitCost});
+      }
+    }
     const executor = order.mode === "interna" ? item("mechanics", account)?.email || "" : "";
-    await db.openOrder({...order, executor, materials: 0, lastMove: "", completedDate: "",
-      status: order.scheduledDate ? "agendada" : "aberta"}, partSource === "estoque" ? initialLot : "", partSource === "estoque" ? initialQty : 0, officePart);
-  }, {installments: 1, dueDate: new Date().toISOString().slice(0,10), ...defaults});
+    const result = await db.openOrder({...order, executor, materials: 0, lastMove: "", completedDate: "",
+      status: order.scheduledDate ? "agendada" : "aberta"}, stock, office);
+    if (result.billingPending) alert("OS " + String(result.sequence).padStart(4, "0") + " salva. A cobrança será retomada automaticamente no próximo acesso de um administrador ou gerente.");
+  }, {installments: 1, dueDate: today(), ...defaults});
+  const editor = document.createElement("fieldset");
+  editor.className = "os-parts";
+  editor.innerHTML = '<legend>Peças usadas nesta OS</legend><div class="os-part-list"></div><div class="os-part-add"><button type="button" data-add="estoque">+ Peça do estoque</button><button type="button" data-add="oficina">+ Peça da oficina</button></div><small>Adicione até 4 peças (até 2 do estoque). Cada linha tem sua própria quantidade.</small>';
+  dialog.querySelector(".fields")!.append(editor);
+  const list = editor.querySelector<HTMLElement>(".os-part-list")!;
+  const lotOptions = rows("lots")
+    .filter(lot => lot.balance > (lot.reserved || 0))
+    .map(lot => '<option value="' + e(lot.id) + '">' + e(label("parts", lot.partId)) + ' · saldo ' + e(lot.balance - (lot.reserved || 0)) + '</option>')
+    .join("");
+  editor.querySelectorAll<HTMLButtonElement>("[data-add]").forEach(button => {
+    button.onclick = () => {
+      const source = button.dataset.add!;
+      if (list.children.length >= 4) { dialog.querySelector(".error")!.textContent = "Limite de 4 peças por OS."; return; }
+      if (source === "estoque" && list.querySelectorAll('[data-source="estoque"]').length >= 2) { dialog.querySelector(".error")!.textContent = "Selecione até 2 peças do estoque nesta OS."; return; }
+      const row = document.createElement("div");
+      row.className = "os-part-row";
+      row.dataset.source = source;
+      row.innerHTML = source === "estoque"
+        ? '<strong>Peça do estoque</strong><label>Peça / lote<select class="part-lot" required><option value="">Selecione</option>' + lotOptions + '</select></label><label>Quantidade<input class="part-qty" type="number" min="1" step="1" required></label><button type="button" class="link remove-part">Remover</button>'
+        : '<strong>Peça da oficina</strong><label>Nome da peça<input class="part-name" type="text" maxlength="80" required></label><label>Quantidade<input class="part-qty" type="number" min="1" step="1" required></label><label>Valor unitário (R$)<input class="part-price" type="number" min="0.01" step="0.01" required></label><button type="button" class="link remove-part">Remover</button>';
+      row.querySelector<HTMLButtonElement>(".remove-part")!.onclick = () => row.remove();
+      list.append(row);
+      dialog.querySelector(".error")!.textContent = "";
+    };
+  });
 }
 function add(k: string, defaults: Record<string, any> = {}) {
   if (k === "orders") {

@@ -139,13 +139,13 @@ const order = {
   lastMove: "",
   completedDate: "",
 };
-function receipt(db, mid, qty) {
-  const p = f(db, "purchases", "pedido");
+function receipt(db, mid, qty, purchaseId = "pedido") {
+  const p = f(db, "purchases", purchaseId);
   return runTransaction(db, async (tx) => {
     const total = (await tx.get(p)).get("received") + qty;
     tx.update(p, { received: total, lastMove: mid, ...update("buyer") });
     tx.set(f(db, "lots", mid), {
-      purchaseId: "pedido",
+      purchaseId,
       partId: "FILTRO",
       received: qty,
       balance: qty,
@@ -157,7 +157,7 @@ function receipt(db, mid, qty) {
     tx.set(f(db, "movements", mid), {
       kind: "entrada",
       lotId: mid,
-      purchaseId: "pedido",
+      purchaseId,
       orderId: "",
       qty,
       date: "2026-03-11",
@@ -758,6 +758,46 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
     await batch.commit();
     assert.equal((await getDocFromServer(bill)).get("amount"), 25000);
     await updateDoc(f(finance, "payables", "conta-os-inicial"), {paid: true, ...update("fin")});
+  });
+  await t.test("OS aceita várias peças de estoque e oficina em uma cobrança", async () => {
+    await setDoc(f(buyer, "purchases", "pedido-extra"), {...purchase, qty: 2, received: 0, ...create("buyer")});
+    await receipt(buyer, "lote-extra", 2, "pedido-extra");
+    const os = f(manager, "orders", "os-multiplas");
+    const batch = writeBatch(manager);
+    batch.set(os, {...order, executor: "", executorName: "Oficina Modelo", mode: "externa",
+      materials: 16000, lastMove: "multi-stock-2", initialMoveIds: ["multi-stock-1","multi-stock-2"],
+      directCost: 0, lastExternalId: "", initialExternalIds: ["multi-office-1","multi-office-2"],
+      initialOfficeLines: [{id:"multi-office-1",name:"Filtro",qty:1,unitCost:9000},{id:"multi-office-2",name:"Válvula",qty:1,unitCost:4000}],
+      laborBilled: true, billTotal: 29000, billComponent: "Mão de obra e duas peças", paymentMethod: "pix", dueDate: "2026-04-10", installments: 12, ...create("gerente")});
+    for (const [lotId, purchaseId, mid, balance] of [["entrega2","pedido","multi-stock-1",3],["lote-extra","pedido-extra","multi-stock-2",1]]) {
+      batch.update(f(manager, "lots", lotId), {balance, lastMove: mid, ...update("gerente")});
+      batch.set(f(manager, "movements", mid), {kind: "consumo", lotId, purchaseId, orderId: "os-multiplas", qty: 1, date: order.date, ...create("gerente")});
+    }
+    await batch.commit();
+    for (const [id, name, unitCost] of [["multi-office-1","Filtro",9000],["multi-office-2","Válvula",4000]]) {
+      await runTransaction(manager, async tx => {
+        const current = (await tx.get(os)).data();
+        tx.update(os, {directCost: current.directCost + unitCost, lastExternalId: id, ...update("gerente")});
+        tx.set(f(manager, "externalItems", id), {orderId: "os-multiplas", name, brand: "", qty: 1, unitCost,
+          date: order.date, supplierName: "Oficina Modelo", installments: 12,
+          paymentMethod: "pix", dueDate: "2026-04-10", billingPosted: true, ...create("gerente")});
+      });
+    }
+    assert.equal((await getDocFromServer(os)).get("materials"), 16000);
+    for (let i = 1; i <= 12; i++) {
+      await setDoc(f(manager, "payables", "conta-os-multiplas-" + i), {purchaseId: "", orderId: "os-multiplas", sourceId: "bundle",
+        componentType: "os_lote", supplierName: "Oficina Modelo", responsible: "Oficina Modelo",
+        component: "Mão de obra 160; Filtro 90; Válvula 40", amount: Math.floor(29000 / 12) + (i <= 29000 % 12 ? 1 : 0),
+        installment: i, installments: 12, dueDate: "2026-04-10", paymentMethod: "pix", paid: false, ...create("gerente")});
+    }
+    await setDoc(f(manager, "orderBilling", "os-multiplas"), {orderId: "os-multiplas", ...create("gerente")});
+    const additional = writeBatch(manager);
+    additional.update(os, {directCost: 15000, lastExternalId: "multi-office-later", ...update("gerente")});
+    additional.set(f(manager, "externalItems", "multi-office-later"), {orderId: "os-multiplas", name: "Parafuso",
+      brand: "", qty: 1, unitCost: 2000, date: order.date, supplierName: "Oficina Modelo",
+      installments: 1, paymentMethod: "pix", dueDate: "2026-04-10", billingPosted: false, ...create("gerente")});
+    await additional.commit();
+    await updateDoc(f(finance, "payables", "conta-os-multiplas-1"), {paid: true, ...update("fin")});
   });
   await t.test("Migração preserva valor e restringe mudanças ao admin", async () => {
     const bill = f(buyer, "payables", "conta-legada");

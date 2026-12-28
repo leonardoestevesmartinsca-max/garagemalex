@@ -311,7 +311,7 @@ export async function complete(
       (sum, part) => sum + part.qty * part.unitCost,
       0,
     );
-    if (externalTotal !== (order.directCost || 0))
+    if (order.initialExternalIds?.some((partId: string) => !knownExternalItems.some(part => part.id === partId)) || externalTotal !== (order.directCost || 0))
       throw Error("As peças da oficina foram alteradas. Tente concluir a OS novamente.");
     if (planId) {
       const targetPlan = ref("plans", planId),
@@ -417,7 +417,7 @@ export async function external(id: string, v: Record<string, any>) {
   const payableRefs = Array.from({length: installments}, () => doc(base("payables")));
   await runTransaction(db!, async (tx) => {
     const o = (await tx.get(target)).data();
-    if (!o || !isOpen(o.status)) throw Error("A OS precisa estar aberta.");
+    if (!o || !isOpen(o.status)) throw Error("Aguarde a geração das cobranças da OS.");
     tx.set(part, { ...partData, installments, billingPosted: total > 0, orderId: id, ...created() });
     for (let i = 0; i < installments && total > 0; i++) {
       const [year, month, day] = v.dueDate.split("-").map(Number);
@@ -507,36 +507,104 @@ export async function alertSettings(): Promise<Row[]> {
 export const reservationsForOrder = (id: string) =>
   list("reservations", [where("orderId", "==", id)]);
 
-export async function openOrder(order: Record<string, any>, lotId: string, qty: number, officePart: {name: string; qty: number; unitCost: number} | null = null) {
-  if ((lotId || qty) && (!lotId || !Number.isSafeInteger(qty) || qty < 1)) throw Error("Selecione o lote e informe a quantidade.");
+export type StockPartLine = {lotId: string; qty: number};
+export type OfficePartLine = {name: string; qty: number; unitCost: number};
+export async function openOrder(order: Record<string, any>, stock: StockPartLine[], office: OfficePartLine[]) {
+  if (stock.length + office.length > 4 || stock.length > 2) throw Error("Selecione até 4 peças, sendo até 2 do estoque, por OS.");
+  if (new Set(stock.map(line => line.lotId)).size !== stock.length ||
+      stock.some(line => !line.lotId || !Number.isSafeInteger(line.qty) || line.qty < 1) ||
+      office.some(line => !line.name.trim() || line.name.trim().length > 80 || !Number.isSafeInteger(line.qty) || line.qty < 1 || !Number.isSafeInteger(line.unitCost) || line.unitCost < 1))
+    throw Error("Confira as peças e quantidades da OS.");
   const installments = Number(order.installments || 1);
-  const officeTotal = officePart ? officePart.qty * officePart.unitCost : 0;
+  const officeTotal = office.reduce((sum, line) => sum + line.qty * line.unitCost, 0);
   const payableTotal = order.labor + officeTotal;
-  if (officePart && (!officePart.name.trim() || !Number.isSafeInteger(officePart.qty) || officePart.qty < 1 || !Number.isSafeInteger(officePart.unitCost) || officePart.unitCost < 1)) throw Error("Confira a peça da oficina e seu valor.");
-  if (!Number.isInteger(installments) || installments < 1 || installments > 12 || (payableTotal > 0 && payableTotal < installments) || !order.paymentMethod || !/^\d{4}-\d{2}-\d{2}$/.test(order.dueDate)) throw Error("Confira forma, parcelas e vencimento do pagamento.");
-  const target = doc(base("orders")), movement = doc(base("movements"));
-  const externalPart = officePart ? doc(base("externalItems")) : null;
-  const payableRefs = Array.from({length: installments}, () => doc(base("payables")));
+  if (!Number.isSafeInteger(payableTotal) || !Number.isInteger(installments) || installments < 1 || installments > 12 ||
+      (payableTotal > 0 && payableTotal < installments) || !order.paymentMethod || !/^\d{4}-\d{2}-\d{2}$/.test(order.dueDate))
+    throw Error("Confira forma, parcelas e vencimento do pagamento.");
+  const target = doc(base("orders"));
   const counter = ref("counters", "orders");
-  await runTransaction(db!, async tx => {
+  const stockRefs = stock.map(() => doc(base("movements")));
+  const officeRefs = office.map(() => doc(base("externalItems")));
+  const sequence = await runTransaction(db!, async tx => {
     const current = (await tx.get(counter)).data();
+    const lots = await Promise.all(stock.map(line => tx.get(ref("lots", line.lotId))));
     const sequence = (current?.value || 0) + 1;
-    const lot = lotId ? (await tx.get(ref("lots", lotId))).data() : null;
-    if (lotId && (!lot || qty > lot.balance - (lot.reserved || 0))) throw Error("Saldo insuficiente no lote.");
+    let materials = 0;
+    stock.forEach((line, i) => {
+      const lot = lots[i].data();
+      if (!lot || line.qty > lot.balance - (lot.reserved || 0)) throw Error("Saldo insuficiente para uma das peças do estoque.");
+      materials += line.qty * lot.unitCost;
+    });
     tx.set(counter, {value: sequence, orderId: target.id});
-    tx.set(target, {...order, laborBilled: order.labor > 0, sequence, directCost: officeTotal, lastExternalId: externalPart?.id || "", materials: lot ? qty * lot.unitCost : 0, lastMove: lot ? movement.id : "", ...created()});
-    if (externalPart && officePart) tx.set(externalPart, {orderId: target.id, name: officePart.name.trim(), brand: "", qty: officePart.qty, unitCost: officePart.unitCost, date: order.date, supplierName: order.executorName || order.location, installments, paymentMethod: order.paymentMethod, dueDate: order.dueDate, billingPosted: true, ...created()});
-    for (let i = 0; i < installments && payableTotal > 0; i++) {
-      const [year, month, day] = order.dueDate.split("-").map(Number);
-      const due = new Date(Date.UTC(year, month - 1 + i, 1));
-      due.setUTCDate(Math.min(day, new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate()));
-      tx.set(payableRefs[i], {purchaseId: "", orderId: target.id, sourceId: externalPart?.id || "labor", componentType: externalPart ? "os_completa" : "mao_de_obra", supplierName: order.executorName || order.location, responsible: order.executorName || order.location, component: "OS " + String(sequence).padStart(4, "0") + " · Mão de obra: " + money(order.labor) + (officePart ? " · Peça da oficina: " + officePart.name + " (" + officePart.qty + " × " + money(officePart.unitCost) + " = " + money(officeTotal) + ")" : "") + " · Total: " + money(payableTotal), amount: Math.floor(payableTotal / installments) + (i < payableTotal % installments ? 1 : 0), installment: i + 1, installments, dueDate: due.toISOString().slice(0, 10), paymentMethod: order.paymentMethod, paid: false, ...created()});
-    }
-    if (lot) {
-      tx.update(ref("lots", lotId), {balance: lot.balance - qty, lastMove: movement.id, ...updated()});
-      tx.set(movement, {kind:"consumo", lotId, orderId:target.id, purchaseId:lot.purchaseId, qty, date:order.date, ...created()});
-    }
+    tx.set(target, {...order, laborBilled: order.labor > 0, sequence, materials,
+      lastMove: stockRefs.at(-1)?.id || "", initialMoveIds: stockRefs.map(item => item.id),
+      directCost: 0, lastExternalId: "",
+      initialExternalIds: officeRefs.map(item => item.id),
+      initialOfficeLines: office.map((line, i) => ({id: officeRefs[i].id, name: line.name.trim(), qty: line.qty, unitCost: line.unitCost})),
+      billTotal: payableTotal,
+      billComponent: payableTotal > 0 ? ("OS " + String(sequence).padStart(4, "0") + " · Mão de obra: " + money(order.labor) +
+        office.map(line => " · " + line.name.trim() + ": " + line.qty + " × " + money(line.unitCost) + " = " + money(line.qty * line.unitCost)).join("") +
+        " · Total: " + money(payableTotal)).slice(0, 1000) : "", ...created()});
+    stock.forEach((line, i) => {
+      const lot = lots[i].data()!;
+      tx.update(ref("lots", line.lotId), {balance: lot.balance - line.qty, lastMove: stockRefs[i].id, ...updated()});
+      tx.set(stockRefs[i], {kind:"consumo", lotId:line.lotId, orderId:target.id, purchaseId:lot.purchaseId, qty:line.qty, date:order.date, ...created()});
+    });
+    return sequence;
   });
+  if (payableTotal > 0) {
+    try { await postPendingOrderBills(target.id); }
+    catch (error) {
+      console.warn("OS criada; cobrança será retomada no próximo acesso:", error);
+      return {billingPending: true, sequence};
+    }
+  }
+  return {billingPending: false, sequence};
+}
+export async function postPendingOrderBills(id: string) {
+  if (!['admin','gerente'].includes(role)) return;
+  const snapshot = await getDocFromServer(ref("orders", id));
+  const order = snapshot.data();
+  if (!order?.billComponent || !order.billTotal || order.deleted || order.cancelled || (await getDocFromServer(ref("orderBilling", id))).exists()) return;
+  for (const line of order.initialOfficeLines || []) {
+    const part = ref("externalItems", line.id);
+    await runTransaction(db!, async tx => {
+      if ((await tx.get(part)).exists()) return;
+      const os = (await tx.get(ref("orders", id))).data();
+      if (!os || !isOpen(os.status)) throw Error("A OS precisa estar aberta para registrar as peças da oficina.");
+      tx.set(part, {orderId: id, name: line.name, brand: "", qty: line.qty, unitCost: line.unitCost,
+        date: order.date, supplierName: order.executorName || order.location, installments: order.installments,
+        paymentMethod: order.paymentMethod, dueDate: order.dueDate, billingPosted: true, ...created()});
+      tx.update(ref("orders", id), {directCost: (os.directCost || 0) + line.qty * line.unitCost,
+        lastExternalId: line.id, ...updated()});
+    });
+  }
+  const installments = order.installments || 1;
+  const total = order.billTotal;
+  for (let i = 0; i < installments; i++) {
+    const target = ref("payables", id + "-parcela-" + (i + 1));
+    const [year, month, day] = order.dueDate.split("-").map(Number);
+    const due = new Date(Date.UTC(year, month - 1 + i, 1));
+    due.setUTCDate(Math.min(day, new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate()));
+    await runTransaction(db!, async tx => {
+      if ((await tx.get(target)).exists()) return;
+      tx.set(target, {purchaseId: "", orderId: id, sourceId: order.initialExternalIds?.length ? "bundle" : "labor",
+      componentType: order.initialExternalIds?.length ? "os_lote" : "mao_de_obra", supplierName: order.executorName || order.location,
+      responsible: order.executorName || order.location, component: order.billComponent,
+      amount: Math.floor(total / installments) + (i < total % installments ? 1 : 0),
+      installment: i + 1, installments, dueDate: due.toISOString().slice(0, 10),
+      paymentMethod: order.paymentMethod, paid: false, ...created()});
+    });
+  }
+  await runTransaction(db!, async tx => {
+    const marker = ref("orderBilling", id);
+    if (!(await tx.get(marker)).exists()) tx.set(marker, {orderId: id, ...created()});
+  });
+}
+export async function reconcilePendingOrderBills() {
+  if (!['admin','gerente'].includes(role)) return;
+  for (const order of await list("orders", [where("billComponent", ">", "")]))
+    await postPendingOrderBills(order.id);
 }
 export async function archiveOrder(id: string, reason: string) {
   if (role !== "admin" || !reason.trim()) throw Error("Informe o motivo da exclusão.");
@@ -597,7 +665,7 @@ export async function settleRefund(id: string) {
     }));
   });
 }
-const resetCollections = ["assets","parts","suppliers","purchases","lots","movements","orders","plans","warranties","payments","externalItems","reservations","inventoryControls","warrantyClaims","refunds","payables","refundRequests"];
+const resetCollections = ["assets","parts","suppliers","purchases","lots","movements","orders","plans","warranties","payments","externalItems","reservations","inventoryControls","warrantyClaims","refunds","payables","refundRequests","orderBilling"];
 const resetIterations = 210000;
 async function resetHash(password: string, salt: string) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);

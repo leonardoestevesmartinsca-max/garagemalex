@@ -512,3 +512,11 @@ html[data-theme="dark"] .glass-button {
 .asset-actions { display:flex; flex-wrap:wrap; gap:20px; align-items:center; margin-bottom:24px; }
 @media(max-width:760px) { header { flex-wrap:wrap; gap:10px; } header #menu, header #lookup { min-height:44px; padding:10px 14px; font-size:14px; flex:0 1 auto; } }
 @media print { tr { break-inside:avoid; } th { break-after:avoid; } table { table-layout:auto; } td,th { overflow-wrap:anywhere; } thead { display:table-header-group; } }
+
+.os-parts { grid-column: 1 / -1; }
+.os-part-list { display: grid; gap: 12px; }
+.os-part-row { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: 12px; align-items: end; padding: 14px; border: 1px solid #40544b; border-radius: 14px; margin-bottom: 10px; }
+.os-part-row strong { grid-column: 1 / -1; }
+.os-part-row label { min-width: 0; }
+.os-part-row input, .os-part-row select { width: 100%; box-sizing: border-box; }
+.os-part-add { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
