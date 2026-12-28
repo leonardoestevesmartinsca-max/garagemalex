@@ -508,6 +508,7 @@ service cloud.firestore {
       }
       match /orderBilling/{id} {
         allow get: if managing();
+        allow list: if allowed(['admin']);
         allow create: if managing() && created(request.resource.data) &&
           fields(request.resource.data,['orderId']) && request.resource.data.orderId == id &&
           exists(pathFor('orders',id)) && get(pathFor('orders',id)).data.get('billComponent','') != '';
