@@ -464,17 +464,31 @@ export const reservationsForOrder = (id: string) =>
   list("reservations", [where("orderId", "==", id)]);
 
 export async function openOrder(order: Record<string, any>, lotId: string, qty: number) {
-  if (!lotId && !qty) return create("orders", order);
-  if (!lotId || !Number.isSafeInteger(qty) || qty < 1) throw Error("Selecione o lote e informe a quantidade.");
-  const target = doc(base("orders"));
-  const movement = doc(base("movements"));
-  const lotRef = ref("lots", lotId);
+  if ((lotId || qty) && (!lotId || !Number.isSafeInteger(qty) || qty < 1)) throw Error("Selecione o lote e informe a quantidade.");
+  const target = doc(base("orders")), movement = doc(base("movements"));
+  const counter = ref("counters", "orders");
   await runTransaction(db!, async tx => {
-    const lot = (await tx.get(lotRef)).data();
-    if (!lot || qty > lot.balance - (lot.reserved || 0)) throw Error("Saldo insuficiente no lote.");
-    tx.set(target, {...order, materials: qty * lot.unitCost, lastMove: movement.id, ...created()});
-    tx.update(lotRef, {balance: lot.balance - qty, lastMove: movement.id, ...updated()});
-    tx.set(movement, {kind:"consumo", lotId, orderId:target.id, purchaseId:lot.purchaseId, qty, date:order.date, ...created()});
+    const current = (await tx.get(counter)).data();
+    const sequence = (current?.value || 0) + 1;
+    const lot = lotId ? (await tx.get(ref("lots", lotId))).data() : null;
+    if (lotId && (!lot || qty > lot.balance - (lot.reserved || 0))) throw Error("Saldo insuficiente no lote.");
+    tx.set(counter, {value: sequence, orderId: target.id});
+    tx.set(target, {...order, sequence, materials: lot ? qty * lot.unitCost : 0, lastMove: lot ? movement.id : "", ...created()});
+    if (lot) {
+      tx.update(ref("lots", lotId), {balance: lot.balance - qty, lastMove: movement.id, ...updated()});
+      tx.set(movement, {kind:"consumo", lotId, orderId:target.id, purchaseId:lot.purchaseId, qty, date:order.date, ...created()});
+    }
+  });
+}
+export async function archiveOrder(id: string, reason: string) {
+  if (role !== "admin" || !reason.trim()) throw Error("Informe o motivo da exclusão.");
+  await runTransaction(db!, async tx => {
+    const target = ref("orders", id), snapshot = await tx.get(target);
+    const order = snapshot.data();
+    if (!order || order.deleted) throw Error("OS indisponível.");
+    if (order.status !== "cancelada") throw Error("Cancele a OS antes de excluir. Ordens com movimentações devem manter seu histórico.");
+    tx.update(target, {deleted: true, ...updated()});
+    tx.set(ref("deletionLogs", id), {orderId:id, sequence:order.sequence || 0, reason:reason.trim(), actor:email, ...created()});
   });
 }
 

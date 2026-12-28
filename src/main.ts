@@ -41,7 +41,7 @@ const item = (k: string, id: string) => rows(k).find((r) => r.id === id);
 const can = (k: string) =>
   db.role === "admin" || writeRoles[k]?.includes(db.role);
 const allowed = (k: string) =>
-  (k !== "members" || db.role === "admin") && (db.role !== "mecanico" ||
+  (!["members", "deletionLogs"].includes(k) || db.role === "admin") && (db.role !== "mecanico" ||
   ![
     "purchases",
     "suppliers",
@@ -56,6 +56,7 @@ const allowed = (k: string) =>
   ].includes(k));
 const label = (k: string, id: string) => {
   const r = item(k, id);
+  if (k === "orders" && r?.sequence) return "OS " + String(r.sequence).padStart(4, "0");
   return r
     ? r.plate ||
         r.name ||
@@ -252,6 +253,7 @@ const deps: Record<string, string[]> = {
   payments: ["payables", "payments", "orders", "purchases", "refunds"],
   settings: ["settings","invites"],
   members: ["members"],
+  deletionLogs: ["deletionLogs"],
 };
 async function load() {
   if (!active) return;
@@ -567,6 +569,7 @@ const button = (act: string, id: string, title: string) =>
   title +
   "</button>";
 function action(act: string, id: string) {
+  if (act === "deleteOrder") { modal("Excluir OS cancelada", [["reason", "Motivo da exclusão", "text"]], v => db.archiveOrder(id, v.reason)); return; }
   if (act === "payBill") {
     const bill = item("payables", id);
     if (bill && confirm("Confirmar alteração do pagamento?")) db.edit("payables", id, {paid: !bill.paid}).then(load).catch(x => alert(err(x)));
@@ -814,7 +817,7 @@ function table(
           "<tr" +
           (rowAttributes[i] || "") +
           ">" +
-          line.map((v) => "<td>" + v + "</td>").join("") +
+          line.map((v) => "<td>" + (typeof v === "number" ? new Intl.NumberFormat("pt-BR").format(v) : v) + "</td>").join("") +
           "</tr>",
       )
       .join("") +
@@ -1143,12 +1146,13 @@ function cell(r: Row, [key, , type, option]: Field) {
   if (type === "date" || type === "optionalDate") return fmtDate(v);
   if (type === "money") return money(v);
   if (type === "km" && v < 0) return "Não informado";
+  if (typeof v === "number") return new Intl.NumberFormat("pt-BR").format(v);
   return e(display(v) || "—");
 }
 function downloadAssetPdf() {
   const popup = window.open("", "_blank");
   if (!popup) { alert("Permita janelas para gerar o relatório."); return; }
-  popup.document.write("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'><title>Relatório do veículo</title><style>body{font:14px Arial;color:#172b25;padding:28px}h1{margin-bottom:4px}section{margin:16px 0;border:1px solid #ccd5ce;padding:12px;border-radius:8px}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ccd5ce;text-align:left;padding:6px}button,a{display:none}@media print{body{padding:0}}</style></head><body>" + document.querySelector("main")!.innerHTML + "</body></html>");
+  popup.document.write("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'><title>Relatório do veículo</title><style>body{font:14px Arial;color:#172b25;padding:28px}h1{margin-bottom:4px}section{margin:16px 0;border:1px solid #ccd5ce;padding:12px;border-radius:8px}table{width:100%;border-collapse:collapse;table-layout:fixed}thead{display:table-header-group}tr{break-inside:avoid}td,th{overflow-wrap:anywhere}h2{break-after:avoid}@page{size:A4 landscape;margin:12mm}td,th{border-bottom:1px solid #ccd5ce;text-align:left;padding:6px}button,a{display:none}@media print{body{padding:0}}</style></head><body>" + document.querySelector("main")!.innerHTML + "</body></html>");
   popup.document.close(); popup.focus(); setTimeout(() => popup.print(), 250);
 }
 function assetDetails() {
@@ -1315,6 +1319,7 @@ function grid() {
     return true;
   });
   const data = subset
+    .filter(r => !r.deleted)
     .filter((r) =>
       [r.id, ...f.map((field) => cell(r, field))]
         .join(" ")
@@ -1345,6 +1350,8 @@ function grid() {
   const lines = data.slice(offset, offset + 25).map((r) => {
     const cells = visible.map((field) => cell(r, field));
     const buttons = [];
+    if (page === "orders") cells.unshift(e(label("orders", r.id)));
+    if (page === "orders" && db.role === "admin" && r.status === "cancelada") buttons.push(button("deleteOrder", r.id, "Excluir"));
     if (page === "assets" && cells.length) {
       const href = "#/frota/" + encodeURIComponent(r.id);
       cells[0] =
@@ -1428,7 +1435,7 @@ function grid() {
   });
   return (
     table(
-      [...visible.map((x) => x[1]), ...(extras[page] || []), "Ações"],
+      [...(page === "orders" ? ["Número da OS"] : []), ...visible.map((x) => x[1]), ...(extras[page] || []), "Ações"],
       lines,
       page === "assets"
         ? data.slice(offset, offset + 25).map(
@@ -1497,7 +1504,7 @@ function reportFile(csv: boolean) {
     ],
   });
   const quote = (v: string) =>
-    '"' + (/^[=+@-]/.test(v) ? "'" : "") + v.replaceAll('"', '""') + '"';
+    '"' + (/^[=+@-]/.test(v) ? "'" : "") + v.replace(/[\r\n\t]+/g, ' ').replaceAll('"', '""') + '"';
   download(
     "relatorio-" + today() + (csv ? ".csv" : ".json"),
     csv
@@ -1605,6 +1612,7 @@ function render() {
     if (can("payments")) $("#add").onclick = () => add("payments");
     return;
   }
+  if (page === "deletionLogs" && db.role === "admin") { main.innerHTML = head + panel("Exclusões de ordens de serviço", table(["OS", "Responsável", "Data", "Motivo"], rows("deletionLogs").map(r => [r.sequence ? String(r.sequence).padStart(4,"0") : r.orderId, e(r.actor), e(r.createdAt?.toDate?.().toLocaleString("pt-BR") || "—"), e(r.reason)]))); return; }
   if (page === "members") {
     main.innerHTML = head + panel("Usuários", '<p>Altere a função e o acesso de cada usuário. As permissões seguem a função selecionada.</p>' + table(["E-mail", "Função", "Acesso", "Ação"], rows("members").map((member) => [e(member.email || "—"), e(display(member.role)), member.active ? "Ativo" : "Desativado", button("editMember", member.id, "Editar permissões")])));
     return;

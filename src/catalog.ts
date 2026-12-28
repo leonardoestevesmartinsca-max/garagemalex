@@ -103,6 +103,7 @@ export const titles: Record<string, string> = {
   payments: "Pagamentos",
   reports: "Relatórios",
   members: "Usuários",
+  deletionLogs: "Log de exclusões",
   settings: "Configurações",
 };
 export const routes: Record<string, string> = {
@@ -118,6 +119,7 @@ export const routes: Record<string, string> = {
   payments: "pagamentos",
   reports: "relatorios",
   members: "usuarios",
+  deletionLogs: "exclusoes",
   settings: "configuracoes",
 };
 export const writeRoles: Record<string, string[]> = {

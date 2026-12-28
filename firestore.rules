@@ -348,9 +348,20 @@ service cloud.firestore {
           resource.data.lastControl != request.resource.data.lastControl &&
           (existsAfter(pathFor('movements',request.resource.data.lastControl)) ? apply(request.resource.data) : release(request.resource.data));
       }
+      match /counters/{id} {
+        allow read: if managing() && id == 'orders';
+        allow create: if managing() && id == 'orders' && request.resource.data.keys().hasOnly(['value','orderId']) && request.resource.data.value == 1 && getAfter(pathFor('orders',request.resource.data.orderId)).data.sequence == 1;
+        allow update: if managing() && id == 'orders' && request.resource.data.keys().hasOnly(['value','orderId']) && request.resource.data.value == resource.data.value + 1 && !exists(pathFor('orders',request.resource.data.orderId)) && getAfter(pathFor('orders',request.resource.data.orderId)).data.sequence == request.resource.data.value;
+      }
+      match /deletionLogs/{id} {
+        allow read: if allowed(['admin']);
+        allow create: if allowed(['admin']) && created(request.resource.data) && fields(request.resource.data,['orderId','sequence','reason','actor']) && request.resource.data.orderId == id && label(request.resource.data.reason) && get(pathFor('orders',id)).data.get('deleted',false) == false && getAfter(pathFor('orders',id)).data.deleted == true;
+      }
       match /orders/{id} {
+        allow update: if allowed(['admin']) && resource.data.status == 'cancelada' && resource.data.get('deleted',false) == false && request.resource.data.deleted == true && changed(['deleted']) && !exists(pathFor('deletionLogs',id)) && getAfter(pathFor('deletionLogs',id)).data.orderId == id;
+
         function valid(d) {
-          return fields(d,['assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty']) &&
+          return fields(d,['sequence','deleted','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty']) &&
             key(d.assetId) && d.type in ['preventiva','corretiva','troca_oleo','revisao','inspecao','outro'] && d.status in ['aberta','agendada','em_execucao','concluida','cancelada'] && date(d.date) &&
             (label(d.executor) || (d.executor == '' && label(d.executorName))) && km(d.get('entryKm',-1)) && km(d.get('exitKm',-1)) &&
             (d.get('exitKm',-1) == -1 || d.exitKm >= d.get('entryKm',-1)) && txt(d.get('notes',''),2000) &&
@@ -390,7 +401,7 @@ service cloud.firestore {
         }
         allow read: if commercial() || (allowed(['mecanico']) && resource.data.executor == request.auth.token.email);
         allow create: if managing() && created(request.resource.data) && valid(request.resource.data) &&
-          ref('assets',request.resource.data.assetId) && request.resource.data.status in ['aberta','agendada'] &&
+          (!('sequence' in request.resource.data) || (request.resource.data.sequence == getAfter(pathFor('counters','orders')).data.value && getAfter(pathFor('counters','orders')).data.orderId == id)) && ref('assets',request.resource.data.assetId) && request.resource.data.status in ['aberta','agendada'] &&
           request.resource.data.completedDate == '' && ((request.resource.data.materials == 0 && request.resource.data.lastMove == '') || initialConsumption(request.resource.data)) &&
           request.resource.data.get('directCost',0) == 0 && request.resource.data.get('lastExternalId','') == '' &&
           request.resource.data.get('planId','') == '' && request.resource.data.get('lastReservation','') == '' && request.resource.data.get('reservedUnits',0) == 0;
