@@ -198,7 +198,12 @@ service cloud.firestore {
               (d.installments > 1 || d.amount == getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost)) ||
              (d.get('componentType','') == 'mao_de_obra' && d.get('sourceId','') == 'labor' && order.labor > 0 && d.installments == order.get('installments',1) &&
               d.installment <= d.installments && d.amount <= order.labor &&
-              (d.installments > 1 || d.amount == order.labor)));
+              (d.installments > 1 || d.amount == order.labor)) ||
+             (d.get('componentType','') == 'os_completa' && key(d.get('sourceId','')) && existsAfter(itemPath) &&
+              getAfter(itemPath).data.orderId == d.orderId && getAfter(itemPath).data.get('billingPosted',false) == true &&
+              d.installments == getAfter(itemPath).data.installments && d.installments == order.get('installments',1) &&
+              d.installment <= d.installments && d.amount <= order.labor + getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost &&
+              (d.installments > 1 || d.amount == order.labor + getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost)));
         }
         function valid(d) {
           return fields(d,['cancelled','purchaseId','orderId','sourceId','componentType','component','supplierName','responsible','amount','installment','installments','dueDate','paymentMethod','paid']) &&
@@ -443,8 +448,15 @@ service cloud.firestore {
         allow create: if managing() && created(request.resource.data) && valid(request.resource.data) &&
           (!('sequence' in request.resource.data) || (request.resource.data.sequence == getAfter(pathFor('counters','orders')).data.value && getAfter(pathFor('counters','orders')).data.orderId == id)) && ref('assets',request.resource.data.assetId) && request.resource.data.status in ['aberta','agendada'] &&
           request.resource.data.completedDate == '' && ((request.resource.data.materials == 0 && request.resource.data.lastMove == '') || initialConsumption(request.resource.data)) &&
-          request.resource.data.get('directCost',0) == 0 && request.resource.data.get('lastExternalId','') == '' &&
+          ((request.resource.data.get('directCost',0) == 0 && request.resource.data.get('lastExternalId','') == '') || initialExternal(request.resource.data)) &&
           request.resource.data.get('planId','') == '' && request.resource.data.get('lastReservation','') == '' && request.resource.data.get('reservedUnits',0) == 0;
+        function initialExternal(d) {
+          let itemPath = pathFor('externalItems',d.lastExternalId);
+          let part = getAfter(itemPath).data;
+          return key(d.lastExternalId) && !exists(itemPath) && part.orderId == id &&
+            part.date == d.date && part.get('billingPosted',false) == true &&
+            d.directCost == part.qty * part.unitCost;
+        }
         function initialConsumption(d) {
           let m = getAfter(pathFor('movements',d.lastMove)).data;
           let lot = getAfter(pathFor('lots',m.lotId)).data;

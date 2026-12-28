@@ -477,11 +477,15 @@ export async function alertSettings(): Promise<Row[]> {
 export const reservationsForOrder = (id: string) =>
   list("reservations", [where("orderId", "==", id)]);
 
-export async function openOrder(order: Record<string, any>, lotId: string, qty: number) {
+export async function openOrder(order: Record<string, any>, lotId: string, qty: number, officePart: {name: string; qty: number; unitCost: number} | null = null) {
   if ((lotId || qty) && (!lotId || !Number.isSafeInteger(qty) || qty < 1)) throw Error("Selecione o lote e informe a quantidade.");
   const installments = Number(order.installments || 1);
-  if (!Number.isInteger(installments) || installments < 1 || installments > 12 || (order.labor > 0 && order.labor < installments) || !order.paymentMethod || !/^\d{4}-\d{2}-\d{2}$/.test(order.dueDate)) throw Error("Confira forma, parcelas e vencimento do pagamento.");
+  const officeTotal = officePart ? officePart.qty * officePart.unitCost : 0;
+  const payableTotal = order.labor + officeTotal;
+  if (officePart && (!officePart.name.trim() || !Number.isSafeInteger(officePart.qty) || officePart.qty < 1 || !Number.isSafeInteger(officePart.unitCost) || officePart.unitCost < 1)) throw Error("Confira a peça da oficina e seu valor.");
+  if (!Number.isInteger(installments) || installments < 1 || installments > 12 || (payableTotal > 0 && payableTotal < installments) || !order.paymentMethod || !/^\d{4}-\d{2}-\d{2}$/.test(order.dueDate)) throw Error("Confira forma, parcelas e vencimento do pagamento.");
   const target = doc(base("orders")), movement = doc(base("movements"));
+  const externalPart = officePart ? doc(base("externalItems")) : null;
   const payableRefs = Array.from({length: installments}, () => doc(base("payables")));
   const counter = ref("counters", "orders");
   await runTransaction(db!, async tx => {
@@ -490,12 +494,13 @@ export async function openOrder(order: Record<string, any>, lotId: string, qty: 
     const lot = lotId ? (await tx.get(ref("lots", lotId))).data() : null;
     if (lotId && (!lot || qty > lot.balance - (lot.reserved || 0))) throw Error("Saldo insuficiente no lote.");
     tx.set(counter, {value: sequence, orderId: target.id});
-    tx.set(target, {...order, laborBilled: order.labor > 0, sequence, materials: lot ? qty * lot.unitCost : 0, lastMove: lot ? movement.id : "", ...created()});
-    for (let i = 0; i < installments && order.labor > 0; i++) {
+    tx.set(target, {...order, laborBilled: order.labor > 0, sequence, directCost: officeTotal, lastExternalId: externalPart?.id || "", materials: lot ? qty * lot.unitCost : 0, lastMove: lot ? movement.id : "", ...created()});
+    if (externalPart && officePart) tx.set(externalPart, {orderId: target.id, name: officePart.name.trim(), brand: "", qty: officePart.qty, unitCost: officePart.unitCost, date: order.date, supplierName: order.executorName || order.location, installments, paymentMethod: order.paymentMethod, dueDate: order.dueDate, billingPosted: true, ...created()});
+    for (let i = 0; i < installments && payableTotal > 0; i++) {
       const [year, month, day] = order.dueDate.split("-").map(Number);
       const due = new Date(Date.UTC(year, month - 1 + i, 1));
       due.setUTCDate(Math.min(day, new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate()));
-      tx.set(payableRefs[i], {purchaseId: "", orderId: target.id, sourceId: "labor", componentType: "mao_de_obra", supplierName: order.executorName || order.location, responsible: order.executorName || order.location, component: "Mão de obra — " + order.description, amount: Math.floor(order.labor / installments) + (i < order.labor % installments ? 1 : 0), installment: i + 1, installments, dueDate: due.toISOString().slice(0, 10), paymentMethod: order.paymentMethod, paid: false, ...created()});
+      tx.set(payableRefs[i], {purchaseId: "", orderId: target.id, sourceId: externalPart?.id || "labor", componentType: externalPart ? "os_completa" : "mao_de_obra", supplierName: order.executorName || order.location, responsible: order.executorName || order.location, component: "OS " + String(sequence).padStart(4, "0") + " · Mão de obra: " + money(order.labor) + (officePart ? " · Peça da oficina: " + officePart.name + " (" + officePart.qty + " × " + money(officePart.unitCost) + " = " + money(officeTotal) + ")" : "") + " · Total: " + money(payableTotal), amount: Math.floor(payableTotal / installments) + (i < payableTotal % installments ? 1 : 0), installment: i + 1, installments, dueDate: due.toISOString().slice(0, 10), paymentMethod: order.paymentMethod, paid: false, ...created()});
     }
     if (lot) {
       tx.update(ref("lots", lotId), {balance: lot.balance - qty, lastMove: movement.id, ...updated()});

@@ -730,4 +730,33 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
       });
     },
   );
+  await t.test("OS com peça da oficina lança conta única detalhada", async () => {
+    const os = f(manager, "orders", "os-com-peca");
+    const part = f(manager, "externalItems", "peca-os-inicial");
+    const bill = f(manager, "payables", "conta-os-inicial");
+    const batch = writeBatch(manager);
+    batch.set(os, {
+      ...order, executor: "", executorName: "Oficina Modelo", mode: "externa",
+      directCost: 9000, lastExternalId: "peca-os-inicial", laborBilled: true,
+      paymentMethod: "pix", dueDate: "2026-04-10", installments: 1,
+      ...create("gerente"),
+    });
+    batch.set(part, {
+      orderId: "os-com-peca", name: "Filtro", brand: "", qty: 1,
+      unitCost: 9000, date: order.date, supplierName: "Oficina Modelo",
+      installments: 1, paymentMethod: "pix", dueDate: "2026-04-10",
+      billingPosted: true, ...create("gerente"),
+    });
+    batch.set(bill, {
+      purchaseId: "", orderId: "os-com-peca", sourceId: "peca-os-inicial",
+      componentType: "os_completa", supplierName: "Oficina Modelo",
+      responsible: "Oficina Modelo", component: "Mão de obra: R$ 160,00 · Filtro: R$ 90,00",
+      amount: 25000, installment: 1, installments: 1,
+      dueDate: "2026-04-10", paymentMethod: "pix", paid: false,
+      ...create("gerente"),
+    });
+    await batch.commit();
+    assert.equal((await getDocFromServer(bill)).get("amount"), 25000);
+    await updateDoc(f(finance, "payables", "conta-os-inicial"), {paid: true, ...update("fin")});
+  });
 });

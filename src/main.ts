@@ -460,6 +460,21 @@ function modal(
     paymentTerms.addEventListener("change", refresh);
     refresh();
   }
+  const partSource = d.querySelector<HTMLSelectElement>('[name=partSource]');
+  if (partSource) {
+    const refresh = () => {
+      for (const name of ["initialLot", "initialQty", "officePartName", "officePartQty", "officePartUnitCost"]) {
+        const field = d.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${name}]`);
+        if (!field) continue;
+        const visible = ["initialLot", "initialQty"].includes(name)
+          ? partSource.value === "estoque" : partSource.value === "oficina";
+        field.parentElement!.hidden = !visible;
+        field.disabled = !visible;
+      }
+    };
+    partSource.addEventListener("change", refresh);
+    refresh();
+  }
   const f = d.querySelector("form")!;
   let dirty = false,
     busy = false;
@@ -519,13 +534,20 @@ async function orderDialog(defaults: Record<string, any>) {
     ["paymentMethod", "Forma de pagamento", "select", "pix|dinheiro|transferencia|boleto|cartao"],
     ["installments", "Parcelas (1 para à vista, até 12)", "positive"],
     ["dueDate", "Vencimento / primeira parcela", "date"],
-    ["initialLot", "Peça do estoque (opcional)", "optRef", "lots"],
-    ["initialQty", "Quantidade do estoque", "number"]
+    ["partSource", "Origem da peça", "select", "nenhuma|estoque|oficina"],
+    ["initialLot", "Peça do estoque", "optRef", "lots"],
+    ["initialQty", "Quantidade do estoque", "positive"],
+    ["officePartName", "Peça da oficina", "optional"],
+    ["officePartQty", "Quantidade da peça da oficina", "positive"],
+    ["officePartUnitCost", "Valor unitário da peça da oficina (R$)", "money"]
   ], async values => {
-    const {initialLot, initialQty, account, ...order} = values;
+    const {initialLot, initialQty, officePartName, officePartQty, officePartUnitCost, partSource, account, ...order} = values;
+    if (partSource === "estoque" && (!initialLot || initialQty < 1)) throw Error("Selecione a peça e a quantidade do estoque.");
+    if (partSource === "oficina" && (!officePartName || officePartQty < 1 || officePartUnitCost <= 0)) throw Error("Informe a peça, quantidade e valor da oficina.");
+    const officePart = partSource === "oficina" ? {name: officePartName, qty: officePartQty, unitCost: officePartUnitCost} : null;
     const executor = order.mode === "interna" ? item("mechanics", account)?.email || "" : "";
     await db.openOrder({...order, executor, materials: 0, lastMove: "", completedDate: "",
-      status: order.scheduledDate ? "agendada" : "aberta"}, initialLot, initialQty);
+      status: order.scheduledDate ? "agendada" : "aberta"}, partSource === "estoque" ? initialLot : "", partSource === "estoque" ? initialQty : 0, officePart);
   }, {installments: 1, dueDate: new Date().toISOString().slice(0,10), ...defaults});
 }
 function add(k: string, defaults: Record<string, any> = {}) {
