@@ -506,3 +506,8 @@ html[data-theme="dark"] .glass-button {
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   button, .btn, .btn-glass, .glass-button { background: #32664d; }
 }
+
+.brand { text-decoration: none; color: inherit; }
+.asset-actions { display:flex; flex-wrap:wrap; gap:20px; align-items:center; margin-bottom:24px; }
+@media(max-width:760px) { header { flex-wrap:wrap; gap:10px; } header #menu, header #lookup { min-height:44px; padding:10px 14px; font-size:14px; flex:0 1 auto; } }
+@media print { tr { break-inside:avoid; } th { break-after:avoid; } table { table-layout:auto; } td,th { overflow-wrap:anywhere; } thead { display:table-header-group; } }

@@ -25,20 +25,7 @@ async function installApp() {
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   alert(ios ? "No Safari, toque em Compartilhar e depois em Adicionar à Tela de Início." : "Abra o menu do navegador e escolha Instalar aplicativo ou Adicionar à tela inicial. No computador, procure o ícone de instalação na barra de endereços.");
 }
-const themeButton = document.createElement("button");
-themeButton.type = "button";
-themeButton.className = "theme-toggle";
-document.body.append(themeButton);
-function setTheme(theme: string) {
-  document.documentElement.dataset.theme = theme;
-  themeButton.textContent = theme === "dark" ? "☀ Tema claro" : "☾ Tema escuro";
-  themeButton.setAttribute("aria-label", themeButton.textContent);
-  try { localStorage.setItem("patio-theme", theme); } catch { /* preferência indisponível */ }
-}
-let savedTheme = "";
-try { savedTheme = localStorage.getItem("patio-theme") || ""; } catch { /* preferência indisponível */ }
-setTheme(savedTheme === "dark" || savedTheme === "light" ? savedTheme : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-themeButton.onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+document.documentElement.dataset.theme = "dark";
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!;
 let registering = false,
   cache: Record<string, Row[]> = {},
@@ -112,7 +99,7 @@ const err = (x: unknown) => {
     ? x.message
     : "Não foi possível concluir a operação.";
 };
-const brand = '<div class="brand"><b>▰</b>Pátio</div>';
+const brand = '<a class="brand" href="#/dashboard"><b>▰</b>Pátio</a>';
 function gate(state: string) {
   active = state === "ok";
   cache = {};
@@ -295,10 +282,8 @@ async function load() {
       )
       .join("") +
     '</nav></aside><div><header><button class="link menu" id="menu" aria-label="Alternar menu">☰ Menu</button><a class="header-brand" href="#/dashboard">▰ Pátio</a><button id="lookup" class="link">⌕ Busca geral</button><span>' +
-    e(db.email) +
-    " · " +
     e(db.role) +
-    '</span><button class="link" id="exit">Sair</button></header><main aria-live="polite">Carregando registros…</main></div></div>';
+    '</span></header><main aria-live="polite">Carregando registros…</main></div></div>';
   $("#lookup").onclick = globalSearch;
   $("#menu").onclick = () => {
     const side = $("aside");
@@ -311,7 +296,6 @@ async function load() {
       document.body.classList.remove("drawer-open");
     };
   });
-  $("#exit").onclick = () => db.logout();
   try {
     const keys = (deps[page] || collections).filter(allowed).filter((key) => key !== "invites" || db.role === "admin");
     const summary = ["dashboard", "reports"].includes(page),
@@ -1058,11 +1042,11 @@ function overview() {
       ),
     );
   return (
-    '<div class="filters"><label>Período<select id="preset"><option value="">Personalizado</option><option value="month">Mês atual</option><option value="previous">Mês anterior</option><option value="90">Últimos 90 dias</option><option value="year">Ano atual</option></select></label><label>De<input id="start" type="date" value="' +
+    '<div class="filters"><label>Período<select id="preset"><option value="">Personalizado</option><option value="day">Dia</option><option value="week">Semana</option><option value="month">Mês</option><option value="previous">Mês anterior</option><option value="90">Últimos 90 dias</option><option value="year">Ano</option><option value="previousDay">Dia anterior</option><option value="previousWeek">Semana anterior</option><option value="previousYear">Ano anterior</option></select></label><label>De<input id="start" type="date" value="' +
     e(start) +
     '"></label><label>Até<input id="end" type="date" value="' +
     e(end) +
-    '"></label><button id="period">Aplicar período</button></div><div class="metrics">' +
+    '"></label><button id="period">Ver intervalo selecionado</button></div><div class="metrics">' +
     metrics
       .map(
         ([k, v, route]) =>
@@ -1178,7 +1162,7 @@ function assetDetails() {
     (x) => x.kind === "consumo" && orders.some((o) => o.id === x.orderId),
   );
   return (
-    '<a href="#/frota">← Frota</a><button id="assetPdf" type="button">Baixar relatório PDF</button><h1>' +
+    '<div class="asset-actions"><a href="#/frota">← Frota</a><button id="assetPdf" type="button">Baixar relatório PDF</button></div><h1>' +
     e(r.plate) +
     "</h1><p>" +
     e(r.model) +
@@ -1570,6 +1554,10 @@ function render() {
       if (!p) return;
       let end = today(),
         start = end.slice(0, 7) + "-01";
+      if (p === "day") start = end;
+      if (p === "previousDay") { const n = new Date(end + "T12:00:00Z"); n.setUTCDate(n.getUTCDate()-1); start = end = n.toISOString().slice(0,10); }
+      if (p === "week" || p === "previousWeek") { const n = new Date(end + "T12:00:00Z"); n.setUTCDate(n.getUTCDate() - ((n.getUTCDay()+6)%7) - (p === "previousWeek" ? 7 : 0)); start = n.toISOString().slice(0,10); n.setUTCDate(n.getUTCDate()+6); end = n.toISOString().slice(0,10); }
+      if (p === "previousYear") { const y = Number(end.slice(0,4))-1; start = y+"-01-01"; end = y+"-12-31"; }
       const d = new Date(start + "T12:00:00Z");
       if (p === "previous") {
         d.setUTCDate(0);
@@ -1624,6 +1612,7 @@ function render() {
   if (page === "settings") {
     main.innerHTML =
       head +
+      '<div class="actions"><button data-act="logout" type="button">Sair da conta</button></div>' +
       panel(
         "Acesso da equipe",
         "<p>Empresa <b>" +
@@ -1861,6 +1850,7 @@ function render() {
 }
 document.addEventListener("click", (ev) => {
   const b = (ev.target as HTMLElement).closest<HTMLElement>("[data-act]");
+  if (b?.dataset.act === "logout") { void db.logout(); return; }
   if (b) action(b.dataset.act!, b.dataset.id!);
 });
 document.addEventListener("keydown", (ev) => {
