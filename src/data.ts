@@ -610,6 +610,48 @@ export async function postPendingOrderBills(id: string) {
     if (!(await tx.get(marker)).exists()) tx.set(marker, {orderId: id, ...created()});
   });
 }
+export async function ensureOrderWarranty(warranty: {orderId?: string; type?: string; id: string}): Promise<string> {
+  if (!warranty.orderId || !['instalacao','servico'].includes(warranty.type || '')) throw Error("Garantia da OS inválida.");
+  const orderId = warranty.orderId;
+  const orderSnapshot = await getDocFromServer(ref("orders", orderId));
+  const order = orderSnapshot.data();
+  const endDate = warranty.type === "instalacao" ? order?.partWarranty : order?.laborWarranty;
+  if (!order || !endDate || order.deleted || order.cancelled) throw Error("Garantia da OS não encontrada.");
+  const existing = (await list("warranties", [where("orderId", "==", orderId)]))
+    .find(w => w.type === warranty.type && !w.deleted && !w.cancelled);
+  if (existing) return existing.id;
+  const target = ref("warranties", warranty.id);
+  await runTransaction(db!, async tx => {
+    if ((await tx.get(target)).exists()) return;
+    tx.set(target, {assetId: order.assetId, orderId: orderId,
+      issuer: order.executorName || order.location || "Garagem", type: warranty.type,
+      date: order.date, endDate,
+      coverage: (warranty.type === "instalacao" ? "Peças" : "Mão de obra") +
+        " da OS " + (order.sequence ? String(order.sequence).padStart(4, "0") : orderId.slice(0, 7)),
+      ...created()});
+  });
+  return target.id;
+}
+export async function reconcileOrderWarranties() {
+  if (!['admin','gerente'].includes(role)) return;
+  const [orders, warranties] = await Promise.all([list("orders"), list("warranties")]);
+  const covered = new Set(warranties.filter(w => !w.deleted && !w.cancelled).map(w => `${w.orderId}:${w.type}`));
+  for (const order of orders) {
+    if (order.deleted || order.cancelled) continue;
+    for (const [field, type, suffix] of [
+      ["partWarranty", "instalacao", "pecas"],
+      ["laborWarranty", "servico", "mao-de-obra"],
+    ]) {
+      if (!order[field] || covered.has(`${order.id}:${type}`)) continue;
+      try {
+        await ensureOrderWarranty({orderId: order.id, type, id: `osw-${order.id}-${suffix}`});
+        covered.add(`${order.id}:${type}`);
+      } catch (error) {
+        console.warn("Não foi possível registrar a garantia da OS", order.id, error);
+      }
+    }
+  }
+}
 export async function reconcilePendingOrderBills() {
   if (!['admin','gerente'].includes(role)) return;
   for (const order of await list("orders", [where("billComponent", ">", "")]))

@@ -2,6 +2,7 @@ import "./style.css";
 import { reverse as reverseMove } from "./reversals";
 import { header as fleetHeader, parseFleet } from "./import";
 import * as db from "./data";
+import { warrantyEntries } from "./warrantyEntries";
 import * as controls from "./inventoryControls";
 import { forms, routes, titles, writeRoles, type Field } from "./catalog";
 import { esc as e, money, today, due, isOpen, purchaseValue } from "./domain";
@@ -36,7 +37,9 @@ let registering = false,
   offset = 0,
   sortKey = "",
   reverse = false;
-const rows = (k: string) => (cache[k] || []).filter(r => !r.deleted && !r.cancelled);
+const rows = (k: string): Row[] => k === "warranties"
+  ? warrantyEntries(cache.orders || [], cache.warranties || [])
+  : (cache[k] || []).filter(r => !r.deleted && !r.cancelled);
 const item = (k: string, id: string) => rows(k).find((r) => r.id === id);
 const can = (k: string) =>
   db.role === "admin" || writeRoles[k]?.includes(db.role);
@@ -111,9 +114,12 @@ function gate(state: string) {
     if (db.role === "admin") void db.migrateExistingRecords().then(() => {
       if (active) void load();
     }).catch((error) => console.warn("Migração de registros pendente:", error));
-    if (["admin","gerente"].includes(db.role)) void db.reconcilePendingOrderBills().then(() => {
-      if (active) void load();
-    }).catch((error) => console.warn("Cobrança de OS pendente:", error));
+    if (["admin","gerente"].includes(db.role)) {
+      void db.reconcilePendingOrderBills().then(() => { if (active) void load(); })
+        .catch((error) => console.warn("Cobrança de OS pendente:", error));
+      void db.reconcileOrderWarranties().then(() => { if (active) void load(); })
+        .catch((error) => console.warn("Garantia de OS pendente:", error));
+    }
     return;
   }
   app.innerHTML =
@@ -765,7 +771,7 @@ function action(act: string, id: string) {
       closeClaim: "Encerrar reclamação",
       refund: "Registrar reembolso",
     };
-    modal(names[act], fields, (v) => {
+    modal(names[act], fields, async (v) => {
       if (act === "reserve")
         return controls.reserve(id, v.orderId, v.qty, v.date, v.reason);
       if (act === "release")
@@ -783,8 +789,10 @@ function action(act: string, id: string) {
         return controls.refund(id, v.amount, v.date, v.reason);
       if (act === "closeClaim")
         return controls.closeClaim(id, v.date, v.reason);
+      const warranty = act === "claim" ? item("warranties", id) : null;
+      const targetId = warranty?.virtual ? await db.ensureOrderWarranty(warranty) : id;
       return controls.openClaim(
-        id,
+        targetId,
         v.date,
         v.reason,
         act === "claimPurchase" ? "compra" : "garantia",

@@ -60,3 +60,7 @@ Para futuras alterações no formato dos dados, adicione uma nova etapa em `migr
 ## Peças na abertura da OS
 
 Na nova OS, use **+ Peça do estoque** ou **+ Peça da oficina** para incluir até dez linhas. Informe a quantidade em cada linha. Peças do estoque são baixadas do lote escolhido; peças da oficina compõem uma cobrança detalhada junto com a mão de obra, com as parcelas e o vencimento informados na OS. Se a conexão falhar durante a criação das parcelas, um administrador ou gerente retoma as contas pendentes ao acessar o app. Publique as regras do Firestore junto com esta versão.
+
+## Garantias informadas na OS
+
+As datas `partWarranty` e `laborWarranty` registradas na OS aparecem automaticamente na aba Garantias, inclusive em ordens antigas. O app evita duplicar uma garantia já cadastrada para a mesma OS e cobertura. Ao entrar, um administrador ou gerente materializa os registros pendentes no Firestore; uma reclamação também materializa a garantia antes de ser aberta. Não é necessário alterar as regras atuais do Firestore para este ajuste.
