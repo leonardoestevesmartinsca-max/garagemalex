@@ -145,14 +145,26 @@ service cloud.firestore {
         allow create: if allowed(['admin','gerente','comprador']) && created(request.resource.data) && valid(request.resource.data);
       }
       match /settings/{id} {
+        function resetSecret(d) {
+          let logPath = pathFor('deletionLogs',d.get('lastAuditId',''));
+          return id == 'resetSecurity' &&
+            fields(d,['salt','hash','iterations','lastAuditId']) &&
+            d.salt is string && d.salt.matches('[0-9a-f]{32}') &&
+            d.hash is string && d.hash.matches('[0-9a-f]{64}') &&
+            d.iterations == 210000 && key(d.lastAuditId) &&
+            !exists(logPath) && getAfter(logPath).data.targetId == 'resetSecurity' &&
+            getAfter(logPath).data.actor == request.auth.token.email;
+        }
         function valid(d) {
           return id == 'alerts' && fields(d,['nearDays','midDays','urgentDays']) &&
             num(d.nearDays,365) && num(d.midDays,d.nearDays) && num(d.urgentDays,d.midDays) && d.urgentDays >= 1;
         }
-        allow get: if member() && id == 'alerts';
+        allow get: if (member() && id == 'alerts') || (allowed(['admin']) && id == 'resetSecurity');
         allow list: if allowed(['admin']);
         allow create: if allowed(['admin']) && valid(request.resource.data) && created(request.resource.data);
+        allow create: if allowed(['admin']) && created(request.resource.data) && resetSecret(request.resource.data);
         allow update: if allowed(['admin']) && valid(request.resource.data) && changed(['nearDays','midDays','urgentDays']);
+        allow update: if allowed(['admin']) && changed(['salt','hash','lastAuditId']) && resetSecret(request.resource.data);
       }
       match /warrantyClaims/{id} {
         function valid(d) {

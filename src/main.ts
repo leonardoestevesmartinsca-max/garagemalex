@@ -571,6 +571,20 @@ const button = (act: string, id: string, title: string) =>
   title +
   "</button>";
 function action(act: string, id: string) {
+  if (act === "resetPassword") {
+    void db.resetPasswordConfigured().then(configured => {
+      modal(configured ? "Alterar senha de exclusão geral" : "Criar senha de exclusão geral", [
+        ...(configured ? [["oldResetPassword","Senha atual de exclusão geral","password"] as Field] : []),
+        ["newResetPassword","Nova senha de exclusão geral (mínimo 12 caracteres)","password"],
+        ["confirmResetPassword","Confirme a nova senha","password"],
+        ["accountPassword","Senha atual da sua conta Firebase","password"],
+      ], async v => {
+        if (v.newResetPassword !== v.confirmResetPassword) throw Error("As novas senhas não coincidem.");
+        await db.changeResetPassword(v.oldResetPassword || "",v.newResetPassword,v.accountPassword);
+      });
+    }).catch(x => alert(err(x)));
+    return;
+  }
   if (act === "settleRefund") {
     if (confirm("Confirma que o valor já foi devolvido?"))
       void db.settleRefund(id).then(load).catch(x => alert(err(x)));
@@ -588,8 +602,8 @@ function action(act: string, id: string) {
     return;
   }
   if (act === "resetAll") {
-    modal("Reset geral dos registros operacionais",[["name","Seu nome","text"],["reason","Motivo","text"],["password","Confirme sua senha do Firebase","password"]],
-      async v => { if (!confirm("Apagar todos os registros operacionais? Usuários e permissões serão mantidos.")) return; await db.resetOperations(v.name,v.reason,v.password); location.hash="/dashboard"; });
+    modal("Reset geral dos registros operacionais",[["name","Seu nome","text"],["reason","Motivo","text"],["accountPassword","Senha da sua conta Firebase","password"],["resetPassword","Senha de exclusão geral","password"]],
+      async v => { if (!confirm("Apagar todos os registros operacionais? Usuários e permissões serão mantidos.")) return; await db.resetOperations(v.name,v.reason,v.accountPassword,v.resetPassword); location.hash="/dashboard"; });
     return;
   }
   if (act === "payBill") {
@@ -1639,7 +1653,7 @@ function render() {
   if (page === "deletionLogs" && db.role === "admin") {
     main.innerHTML = head + panel("Histórico de exclusões e cancelamentos", table(["Ação","Tipo","Registro","Responsável","Data","Motivo","Valor pago"],rows("deletionLogs").map(r => [e(r.action || "excluir"),e(r.kind || "orders"),e(r.targetId || r.orderId),e(r.name || r.actor),e(r.eventDate || "—"),e(r.reason),money(r.amountPaid || 0)]))) +
       panel("Estorno",table(["Registro","Fornecedor ou oficina","Valor","Situação","Ação"],rows("refundRequests").map(r => [e(r.targetId),e(r.supplier),money(r.amountPaid),e(r.status),r.status === "pendente" ? button("settleRefund",r.id,"Confirmar devolução") : ""]))) +
-      panel("Reset geral",'<p>Apaga frota, ordens, compras, estoque, pagamentos e demais registros operacionais. Usuários, permissões e este log permanecem.</p><button data-act="resetAll" type="button">Resetar registros operacionais</button>');
+      panel("Reset geral",'<p>Apaga frota, ordens, compras, estoque, pagamentos e demais registros operacionais. Usuários, permissões e este log permanecem. Configure a senha de exclusão geral em Configurações.</p><button data-act="resetAll" type="button">Resetar registros operacionais</button>');
     return;
   }
   if (page === "members") {
@@ -1659,7 +1673,7 @@ function render() {
           "</b></p><p>Depois do primeiro administrador, a equipe recebe acesso por convite de e-mail. O app cria o vínculo automaticamente após a pessoa confirmar o e-mail.</p>",
       ) +
       (db.role === "admin"
-        ? panel(
+        ? panel("Senha de exclusão geral",'<p>Defina uma senha própria para o reset geral. Cada criação ou troca fica registrada no Log de exclusão.</p><button data-act="resetPassword" type="button">Criar ou alterar senha</button>') + panel(
             "Cópia de segurança",
             '<p>Exporta os registros operacionais da empresa. Guarde o arquivo em local protegido.</p><button id="backup">Exportar dados JSON</button><p id="backupStatus" role="status"></p>',
           )

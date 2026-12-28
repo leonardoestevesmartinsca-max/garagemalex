@@ -1,4 +1,4 @@
-import { isOpen, money } from "./domain";
+import { isOpen, money, today } from "./domain";
 import { initializeApp } from "firebase/app";
 import {
   connectAuthEmulator,
@@ -543,11 +543,46 @@ export async function settleRefund(id: string) {
   });
 }
 const resetCollections = ["assets","parts","suppliers","purchases","lots","movements","orders","plans","warranties","payments","externalItems","reservations","inventoryControls","warrantyClaims","refunds","payables","refundRequests"];
-export async function resetOperations(name: string, reason: string, password: string) {
-  if (role !== "admin" || !name.trim() || !reason.trim() || !password) throw Error("Preencha nome, motivo e senha.");
+const resetIterations = 210000;
+async function resetHash(password: string, salt: string) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bytes = Uint8Array.from(salt.match(/.{2}/g)!.map(part => parseInt(part, 16)));
+  const hash = await crypto.subtle.deriveBits({name:"PBKDF2",salt:bytes,iterations:resetIterations,hash:"SHA-256"},key,256);
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,"0")).join("");
+}
+async function confirmAccountPassword(password: string) {
   const user = auth?.currentUser;
   if (!user?.email) throw Error("Entre novamente na conta de administrador.");
   await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email,password));
+}
+export async function resetPasswordConfigured() {
+  if (role !== "admin") return false;
+  return (await getDocFromServer(ref("settings","resetSecurity"))).exists();
+}
+export async function changeResetPassword(oldPassword: string, newPassword: string, accountPassword: string) {
+  if (role !== "admin") throw Error("Apenas o administrador pode alterar esta senha.");
+  if (newPassword.length < 12) throw Error("Use pelo menos 12 caracteres para a senha de exclusão geral.");
+  await confirmAccountPassword(accountPassword);
+  const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("");
+  const hash = await resetHash(newPassword,salt);
+  await runTransaction(db!, async tx => {
+    const target = ref("settings","resetSecurity"), current = (await tx.get(target)).data();
+    if (current && (!oldPassword || await resetHash(oldPassword,current.salt) !== current.hash))
+      throw Error("A senha atual de exclusão geral está incorreta.");
+    const log = doc(base("deletionLogs"));
+    tx.set(log,auditData("seguranca",current ? "senha_reset_alterada" : "senha_reset_criada","resetSecurity",{
+      name:email,date:today(),reason:"Alteração da senha de exclusão geral",supplier:"Sistema",amountPaid:0,
+    }));
+    if (current) tx.update(target,{salt,hash,lastAuditId:log.id,...updated()});
+    else tx.set(target,{salt,hash,iterations:resetIterations,lastAuditId:log.id,...created()});
+  });
+}
+export async function resetOperations(name: string, reason: string, accountPassword: string, resetPassword: string) {
+  if (role !== "admin" || !name.trim() || !reason.trim() || !accountPassword || !resetPassword) throw Error("Preencha nome, motivo e as duas senhas.");
+  const secret = (await getDocFromServer(ref("settings","resetSecurity"))).data();
+  if (!secret) throw Error("Crie a senha de exclusão geral em Configurações antes do reset.");
+  if (await resetHash(resetPassword,secret.salt) !== secret.hash) throw Error("Senha de exclusão geral incorreta.");
+  await confirmAccountPassword(accountPassword);
   const log = doc(base("deletionLogs"));
   await setDoc(log,{kind:"geral",action:"reset_iniciado",targetId:"geral",name:name.trim(),eventDate:new Date().toISOString().slice(0,10),reason:reason.trim(),supplier:"geral",amountPaid:0,actor:email,...created()});
   for (const collectionName of resetCollections) {

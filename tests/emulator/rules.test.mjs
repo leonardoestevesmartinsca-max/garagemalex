@@ -29,6 +29,41 @@ const apps = [];
 after(async () => {
   await Promise.all(apps.map(deleteApp));
 });
+
+test("Senha de reset exige admin e histórico na mesma gravação", async () => {
+  await provision("adm", "admin");
+  const admin = client("adm");
+  const buyer = client("buyer");
+  const secret = f(admin, "settings", "resetSecurity");
+  const log = f(admin, "deletionLogs", "senha-inicial");
+  const value = {
+    salt: "a".repeat(32),
+    hash: "b".repeat(64),
+    iterations: 210000,
+    lastAuditId: "senha-inicial",
+    ...create("adm"),
+  };
+  await denied(setDoc(secret, value));
+  const batch = writeBatch(admin);
+  batch.set(log, {
+    kind: "seguranca", action: "senha_reset_criada", targetId: "resetSecurity",
+    name: "adm@teste.local", eventDate: "2026-12-28", reason: "Configuração inicial",
+    supplier: "Sistema", amountPaid: 0, actor: "adm@teste.local", ...create("adm"),
+  });
+  batch.set(secret, value);
+  await batch.commit();
+  await denied(getDocFromServer(f(buyer, "settings", "resetSecurity")));
+  await denied(updateDoc(secret, {hash: "c".repeat(64), ...update("adm")}));
+  const changeLog = f(admin, "deletionLogs", "senha-trocada");
+  const change = writeBatch(admin);
+  change.set(changeLog, {
+    kind: "seguranca", action: "senha_reset_alterada", targetId: "resetSecurity",
+    name: "adm@teste.local", eventDate: "2026-12-28", reason: "Troca da senha",
+    supplier: "Sistema", amountPaid: 0, actor: "adm@teste.local", ...create("adm"),
+  });
+  change.update(secret, {salt: "d".repeat(32), hash: "c".repeat(64), lastAuditId: "senha-trocada", ...update("adm")});
+  await change.commit();
+});
 function client(uid, verified = true) {
   const app = initializeApp(
     { projectId, apiKey: "demo", appId: "demo" },

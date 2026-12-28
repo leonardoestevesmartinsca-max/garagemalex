@@ -3,6 +3,7 @@
 }
 body {
   margin: 0;
+  letter-spacing: 0.01em;
   background: #f4f5ef;
   color: #1c302b;
   font:
@@ -82,7 +83,7 @@ label {
 }
 .brand {
   font-size: 30px;
-  letter-spacing: -2px;
+  letter-spacing: 0;
   font-weight: 800;
 }
 .brand b {
@@ -91,8 +92,8 @@ label {
 }
 .poster h1 {
   font-size: clamp(44px, 6.3vw, 104px);
-  line-height: 0.99;
-  letter-spacing: -0.07em;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
   margin: 30px 0;
 }
 .poster small,
@@ -109,8 +110,8 @@ label {
 h1,
 h2,
 h3 {
-  line-height: 1.15;
-  letter-spacing: -0.045em;
+  line-height: 1.23;
+  letter-spacing: -0.01em;
 }
 h1 {
   font-size: clamp(32px, 4vw, 54px);
