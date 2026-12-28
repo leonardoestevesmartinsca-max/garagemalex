@@ -799,6 +799,52 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
     await additional.commit();
     await updateDoc(f(finance, "payables", "conta-os-multiplas-1"), {paid: true, ...update("fin")});
   });
+  await t.test("OS com dez peças conclui estoque, oficina e doze parcelas sem duplicar", async () => {
+    for (let i = 1; i <= 5; i++) {
+      await setDoc(f(buyer, "purchases", "pedido-dez-" + i), {...purchase, qty: 1, received: 0, ...create("buyer")});
+      await receipt(buyer, "lote-dez-" + i, 1, "pedido-dez-" + i);
+    }
+    const os = f(manager, "orders", "os-dez-pecas");
+    const stockIds = Array.from({length:5}, (_, i) => "mov-dez-" + (i + 1));
+    const officeIds = Array.from({length:5}, (_, i) => "office-dez-" + (i + 1));
+    await setDoc(os, {...order, executor: "", executorName: "Oficina Modelo", mode: "externa",
+      materials: 0, lastMove: "", directCost: 0, lastExternalId: "",
+      initialMoveIds: stockIds, initialStockLines: stockIds.map((id, i) => ({id, lotId:"lote-dez-"+(i+1), qty:1})),
+      initialExternalIds: officeIds, initialOfficeLines: officeIds.map((id,i) => ({id,name:"Peça "+(i+1),qty:1,unitCost:1000})),
+      billTotal: 21000, billComponent: "Mão de obra 160 e cinco peças de 10", laborBilled: true,
+      paymentMethod: "pix", dueDate: "2026-04-10", installments: 12, ...create("gerente")});
+    for (let i = 1; i <= 5; i++) {
+      const lotId = "lote-dez-" + i, moveId = "mov-dez-" + i;
+      await runTransaction(manager, async tx => {
+        const lotRef = f(manager, "lots", lotId);
+        const [lot, current] = await Promise.all([tx.get(lotRef),tx.get(os)]);
+        tx.update(lotRef,{balance:0,lastMove:moveId,...update("gerente")});
+        tx.update(os,{materials:current.get("materials")+8000,lastMove:moveId,...update("gerente")});
+        tx.set(f(manager,"movements",moveId),{kind:"consumo",lotId,purchaseId:"pedido-dez-"+i,
+          orderId:"os-dez-pecas",qty:1,date:order.date,...create("gerente")});
+      });
+    }
+    for (let i = 1; i <= 5; i++) {
+      const id = "office-dez-" + i;
+      await runTransaction(manager, async tx => {
+        const current = await tx.get(os);
+        tx.update(os,{directCost:current.get("directCost")+1000,lastExternalId:id,...update("gerente")});
+        tx.set(f(manager,"externalItems",id),{orderId:"os-dez-pecas",name:"Peça "+i,brand:"",qty:1,
+          unitCost:1000,date:order.date,supplierName:"Oficina Modelo",installments:12,
+          paymentMethod:"pix",dueDate:"2026-04-10",billingPosted:true,...create("gerente")});
+      });
+    }
+    for (let i = 1; i <= 12; i++) {
+      const bill = f(manager,"payables","os-dez-pecas-parcela-"+i);
+      const value = {purchaseId:"",orderId:"os-dez-pecas",sourceId:"bundle",componentType:"os_lote",
+        supplierName:"Oficina Modelo",responsible:"Oficina Modelo",component:"Mão de obra 160 e cinco peças de 10",
+        amount:1750,installment:i,installments:12,dueDate:"2026-04-10",paymentMethod:"pix",paid:false,...create("gerente")};
+      await setDoc(bill,value);
+    }
+    await setDoc(f(manager,"orderBilling","os-dez-pecas"),{orderId:"os-dez-pecas",...create("gerente")});
+    assert.equal((await getDocFromServer(os)).get("materials"),40000);
+    assert.equal((await getDocFromServer(os)).get("directCost"),5000);
+  });
   await t.test("Migração preserva valor e restringe mudanças ao admin", async () => {
     const bill = f(buyer, "payables", "conta-legada");
     await setDoc(bill, {

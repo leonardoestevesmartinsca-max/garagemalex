@@ -293,6 +293,7 @@ export async function complete(
   const knownExternalItems = await list("externalItems", [
     where("orderId", "==", id),
   ]);
+  const knownMovements = await list("movements", [where("orderId", "==", id)]);
   const partPayableRefs = new Map<string, ReturnType<typeof doc>[]>();
   for (const part of knownExternalItems) {
     const installments = part.installments || 1;
@@ -311,7 +312,8 @@ export async function complete(
       (sum, part) => sum + part.qty * part.unitCost,
       0,
     );
-    if (order.initialExternalIds?.some((partId: string) => !knownExternalItems.some(part => part.id === partId)) || externalTotal !== (order.directCost || 0))
+    if (order.initialMoveIds?.some((moveId: string) => !knownMovements.some(move => move.id === moveId)) ||
+        order.initialExternalIds?.some((partId: string) => !knownExternalItems.some(part => part.id === partId)) || externalTotal !== (order.directCost || 0))
       throw Error("As peças da oficina foram alteradas. Tente concluir a OS novamente.");
     if (planId) {
       const targetPlan = ref("plans", planId),
@@ -510,10 +512,10 @@ export const reservationsForOrder = (id: string) =>
 export type StockPartLine = {lotId: string; qty: number};
 export type OfficePartLine = {name: string; qty: number; unitCost: number};
 export async function openOrder(order: Record<string, any>, stock: StockPartLine[], office: OfficePartLine[]) {
-  if (stock.length + office.length > 4 || stock.length > 2) throw Error("Selecione até 4 peças, sendo até 2 do estoque, por OS.");
+  if (stock.length + office.length > 10) throw Error("Selecione até 10 peças por OS.");
   if (new Set(stock.map(line => line.lotId)).size !== stock.length ||
       stock.some(line => !line.lotId || !Number.isSafeInteger(line.qty) || line.qty < 1) ||
-      office.some(line => !line.name.trim() || line.name.trim().length > 80 || !Number.isSafeInteger(line.qty) || line.qty < 1 || !Number.isSafeInteger(line.unitCost) || line.unitCost < 1))
+      office.some(line => !line.name.trim() || line.name.trim().length > 40 || !Number.isSafeInteger(line.qty) || line.qty < 1 || !Number.isSafeInteger(line.unitCost) || line.unitCost < 1))
     throw Error("Confira as peças e quantidades da OS.");
   const installments = Number(order.installments || 1);
   const officeTotal = office.reduce((sum, line) => sum + line.qty * line.unitCost, 0);
@@ -525,39 +527,31 @@ export async function openOrder(order: Record<string, any>, stock: StockPartLine
   const counter = ref("counters", "orders");
   const stockRefs = stock.map(() => doc(base("movements")));
   const officeRefs = office.map(() => doc(base("externalItems")));
+  const preflight = await Promise.all(stock.map(line => getDocFromServer(ref("lots", line.lotId))));
+  stock.forEach((line, i) => {
+    const lot = preflight[i].data();
+    if (!lot || line.qty > lot.balance - (lot.reserved || 0)) throw Error("Saldo insuficiente para uma das peças do estoque.");
+  });
   const sequence = await runTransaction(db!, async tx => {
     const current = (await tx.get(counter)).data();
-    const lots = await Promise.all(stock.map(line => tx.get(ref("lots", line.lotId))));
     const sequence = (current?.value || 0) + 1;
-    let materials = 0;
-    stock.forEach((line, i) => {
-      const lot = lots[i].data();
-      if (!lot || line.qty > lot.balance - (lot.reserved || 0)) throw Error("Saldo insuficiente para uma das peças do estoque.");
-      materials += line.qty * lot.unitCost;
-    });
     tx.set(counter, {value: sequence, orderId: target.id});
-    tx.set(target, {...order, laborBilled: order.labor > 0, sequence, materials,
-      lastMove: stockRefs.at(-1)?.id || "", initialMoveIds: stockRefs.map(item => item.id),
+    tx.set(target, {...order, laborBilled: order.labor > 0, sequence, materials: 0,
+      lastMove: "", initialMoveIds: stockRefs.map(item => item.id),
+      initialStockLines: stock.map((line, i) => ({id: stockRefs[i].id, lotId: line.lotId, qty: line.qty})),
       directCost: 0, lastExternalId: "",
       initialExternalIds: officeRefs.map(item => item.id),
       initialOfficeLines: office.map((line, i) => ({id: officeRefs[i].id, name: line.name.trim(), qty: line.qty, unitCost: line.unitCost})),
       billTotal: payableTotal,
-      billComponent: payableTotal > 0 ? ("OS " + String(sequence).padStart(4, "0") + " · Mão de obra: " + money(order.labor) +
+      billComponent: ("OS " + String(sequence).padStart(4, "0") + " · Mão de obra: " + money(order.labor) +
         office.map(line => " · " + line.name.trim() + ": " + line.qty + " × " + money(line.unitCost) + " = " + money(line.qty * line.unitCost)).join("") +
-        " · Total: " + money(payableTotal)).slice(0, 1000) : "", ...created()});
-    stock.forEach((line, i) => {
-      const lot = lots[i].data()!;
-      tx.update(ref("lots", line.lotId), {balance: lot.balance - line.qty, lastMove: stockRefs[i].id, ...updated()});
-      tx.set(stockRefs[i], {kind:"consumo", lotId:line.lotId, orderId:target.id, purchaseId:lot.purchaseId, qty:line.qty, date:order.date, ...created()});
-    });
+        " · Total: " + money(payableTotal)).slice(0, 1000), ...created()});
     return sequence;
   });
-  if (payableTotal > 0) {
-    try { await postPendingOrderBills(target.id); }
-    catch (error) {
-      console.warn("OS criada; cobrança será retomada no próximo acesso:", error);
-      return {billingPending: true, sequence};
-    }
+  try { await postPendingOrderBills(target.id); }
+  catch (error) {
+    console.warn("OS criada; peças ou cobrança serão retomadas no próximo acesso:", error);
+    return {billingPending: true, sequence};
   }
   return {billingPending: false, sequence};
 }
@@ -565,7 +559,22 @@ export async function postPendingOrderBills(id: string) {
   if (!['admin','gerente'].includes(role)) return;
   const snapshot = await getDocFromServer(ref("orders", id));
   const order = snapshot.data();
-  if (!order?.billComponent || !order.billTotal || order.deleted || order.cancelled || (await getDocFromServer(ref("orderBilling", id))).exists()) return;
+  if (!order?.billComponent || order.deleted || order.cancelled || (await getDocFromServer(ref("orderBilling", id))).exists()) return;
+  for (const line of order.initialStockLines || []) {
+    const movement = ref("movements", line.id);
+    await runTransaction(db!, async tx => {
+      if ((await tx.get(movement)).exists()) return;
+      const lotRef = ref("lots", line.lotId), orderRef = ref("orders", id);
+      const [lotSnapshot, orderSnapshot] = await Promise.all([tx.get(lotRef), tx.get(orderRef)]);
+      const lot = lotSnapshot.data(), os = orderSnapshot.data();
+      if (!lot || !os || !isOpen(os.status) || line.qty > lot.balance - (lot.reserved || 0))
+        throw Error("Saldo insuficiente para concluir as peças do estoque da OS.");
+      tx.update(lotRef, {balance: lot.balance - line.qty, lastMove: line.id, ...updated()});
+      tx.update(orderRef, {materials: (os.materials || 0) + line.qty * lot.unitCost, lastMove: line.id, ...updated()});
+      tx.set(movement, {kind: "consumo", lotId: line.lotId, orderId: id, purchaseId: lot.purchaseId,
+        qty: line.qty, date: order.date, ...created()});
+    });
+  }
   for (const line of order.initialOfficeLines || []) {
     const part = ref("externalItems", line.id);
     await runTransaction(db!, async tx => {
@@ -581,7 +590,7 @@ export async function postPendingOrderBills(id: string) {
   }
   const installments = order.installments || 1;
   const total = order.billTotal;
-  for (let i = 0; i < installments; i++) {
+  for (let i = 0; i < installments && total > 0; i++) {
     const target = ref("payables", id + "-parcela-" + (i + 1));
     const [year, month, day] = order.dueDate.split("-").map(Number);
     const due = new Date(Date.UTC(year, month - 1 + i, 1));

@@ -59,4 +59,4 @@ Para futuras alterações no formato dos dados, adicione uma nova etapa em `migr
 
 ## Peças na abertura da OS
 
-Na nova OS, use **+ Peça do estoque** ou **+ Peça da oficina** para incluir até quatro linhas (até duas do estoque). Informe a quantidade em cada linha. Peças do estoque são baixadas do lote escolhido; peças da oficina compõem uma cobrança detalhada junto com a mão de obra, com as parcelas e o vencimento informados na OS. Se a conexão falhar durante a criação das parcelas, um administrador ou gerente retoma as contas pendentes ao acessar o app. Publique as regras do Firestore junto com esta versão.
+Na nova OS, use **+ Peça do estoque** ou **+ Peça da oficina** para incluir até dez linhas. Informe a quantidade em cada linha. Peças do estoque são baixadas do lote escolhido; peças da oficina compõem uma cobrança detalhada junto com a mão de obra, com as parcelas e o vencimento informados na OS. Se a conexão falhar durante a criação das parcelas, um administrador ou gerente retoma as contas pendentes ao acessar o app. Publique as regras do Firestore junto com esta versão.

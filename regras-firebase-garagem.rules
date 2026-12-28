@@ -418,9 +418,9 @@ service cloud.firestore {
         allow update: if allowed(['admin']) && resource.data.status == 'cancelada' && resource.data.get('deleted',false) == false && request.resource.data.deleted == true && changed(['deleted']) && !exists(pathFor('deletionLogs',id)) && getAfter(pathFor('deletionLogs',id)).data.orderId == id;
 
         function valid(d) {
-          return fields(d,['sequence','deleted','cancelled','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty','paymentMethod','dueDate','installments','laborBilled','initialMoveIds','initialExternalIds','billTotal','billComponent','initialOfficeLines']) &&
-            d.get('initialMoveIds',[]) is list && d.get('initialMoveIds',[]).size() <= 6 &&
-            d.get('initialExternalIds',[]) is list && d.get('initialExternalIds',[]).size() <= 6 &&
+          return fields(d,['sequence','deleted','cancelled','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty','paymentMethod','dueDate','installments','laborBilled','initialMoveIds','initialExternalIds','billTotal','billComponent','initialOfficeLines','initialStockLines']) &&
+            d.get('initialMoveIds',[]) is list && d.get('initialMoveIds',[]).size() <= 10 &&
+            d.get('initialExternalIds',[]) is list && d.get('initialExternalIds',[]).size() <= 10 &&
             d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao'] && optionalDate(d.get('dueDate','')) &&
             num(d.get('installments',1),12) && d.get('installments',1) > 0 && d.get('laborBilled',false) is bool &&
             key(d.assetId) && d.type in ['preventiva','corretiva','troca_oleo','revisao','inspecao','outro'] && d.status in ['aberta','agendada','em_execucao','concluida','cancelada'] && date(d.date) &&

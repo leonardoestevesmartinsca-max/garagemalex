@@ -547,11 +547,11 @@ async function orderDialog(defaults: Record<string, any>) {
     const executor = order.mode === "interna" ? item("mechanics", account)?.email || "" : "";
     const result = await db.openOrder({...order, executor, materials: 0, lastMove: "", completedDate: "",
       status: order.scheduledDate ? "agendada" : "aberta"}, stock, office);
-    if (result.billingPending) alert("OS " + String(result.sequence).padStart(4, "0") + " salva. A cobrança será retomada automaticamente no próximo acesso de um administrador ou gerente.");
+    if (result.billingPending) alert("OS " + String(result.sequence).padStart(4, "0") + " salva. O registro das peças ou cobranças pendentes será retomado no próximo acesso de um administrador ou gerente.");
   }, {installments: 1, dueDate: today(), ...defaults});
   const editor = document.createElement("fieldset");
   editor.className = "os-parts";
-  editor.innerHTML = '<legend>Peças usadas nesta OS</legend><div class="os-part-list"></div><div class="os-part-add"><button type="button" data-add="estoque">+ Peça do estoque</button><button type="button" data-add="oficina">+ Peça da oficina</button></div><small>Adicione até 4 peças (até 2 do estoque). Cada linha tem sua própria quantidade.</small>';
+  editor.innerHTML = '<legend>Peças usadas nesta OS</legend><div class="os-part-list"></div><div class="os-part-add"><button type="button" data-add="estoque">+ Peça do estoque</button><button type="button" data-add="oficina">+ Peça da oficina</button></div><small>Adicione até 10 peças. Cada linha tem sua própria quantidade.</small>';
   dialog.querySelector(".fields")!.append(editor);
   const list = editor.querySelector<HTMLElement>(".os-part-list")!;
   const lotOptions = rows("lots")
@@ -561,14 +561,13 @@ async function orderDialog(defaults: Record<string, any>) {
   editor.querySelectorAll<HTMLButtonElement>("[data-add]").forEach(button => {
     button.onclick = () => {
       const source = button.dataset.add!;
-      if (list.children.length >= 4) { dialog.querySelector(".error")!.textContent = "Limite de 4 peças por OS."; return; }
-      if (source === "estoque" && list.querySelectorAll('[data-source="estoque"]').length >= 2) { dialog.querySelector(".error")!.textContent = "Selecione até 2 peças do estoque nesta OS."; return; }
+      if (list.children.length >= 10) { dialog.querySelector(".error")!.textContent = "Limite de 10 peças por OS."; return; }
       const row = document.createElement("div");
       row.className = "os-part-row";
       row.dataset.source = source;
       row.innerHTML = source === "estoque"
         ? '<strong>Peça do estoque</strong><label>Peça / lote<select class="part-lot" required><option value="">Selecione</option>' + lotOptions + '</select></label><label>Quantidade<input class="part-qty" type="number" min="1" step="1" required></label><button type="button" class="link remove-part">Remover</button>'
-        : '<strong>Peça da oficina</strong><label>Nome da peça<input class="part-name" type="text" maxlength="80" required></label><label>Quantidade<input class="part-qty" type="number" min="1" step="1" required></label><label>Valor unitário (R$)<input class="part-price" type="number" min="0.01" step="0.01" required></label><button type="button" class="link remove-part">Remover</button>';
+        : '<strong>Peça da oficina</strong><label>Nome da peça<input class="part-name" type="text" maxlength="40" required></label><label>Quantidade<input class="part-qty" type="number" min="1" step="1" required></label><label>Valor unitário (R$)<input class="part-price" type="number" min="0.01" step="0.01" required></label><button type="button" class="link remove-part">Remover</button>';
       row.querySelector<HTMLButtonElement>(".remove-part")!.onclick = () => row.remove();
       list.append(row);
       dialog.querySelector(".error")!.textContent = "";
