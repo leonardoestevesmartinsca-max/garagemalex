@@ -575,12 +575,11 @@ function action(act: string, id: string) {
     void db.resetPasswordConfigured().then(configured => {
       modal(configured ? "Alterar senha de exclusão geral" : "Criar senha de exclusão geral", [
         ...(configured ? [["oldResetPassword","Senha atual de exclusão geral","password"] as Field] : []),
-        ["newResetPassword","Nova senha de exclusão geral (mínimo 12 caracteres)","password"],
+        ["newResetPassword","Nova senha de exclusão geral (mínimo 6 caracteres)","password"],
         ["confirmResetPassword","Confirme a nova senha","password"],
-        ["accountPassword","Senha atual da sua conta Firebase","password"],
       ], async v => {
         if (v.newResetPassword !== v.confirmResetPassword) throw Error("As novas senhas não coincidem.");
-        await db.changeResetPassword(v.oldResetPassword || "",v.newResetPassword,v.accountPassword);
+        await db.changeResetPassword(v.oldResetPassword || "",v.newResetPassword);
       });
     }).catch(x => alert(err(x)));
     return;

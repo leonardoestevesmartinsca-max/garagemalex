@@ -559,10 +559,9 @@ export async function resetPasswordConfigured() {
   if (role !== "admin") return false;
   return (await getDocFromServer(ref("settings","resetSecurity"))).exists();
 }
-export async function changeResetPassword(oldPassword: string, newPassword: string, accountPassword: string) {
+export async function changeResetPassword(oldPassword: string, newPassword: string) {
   if (role !== "admin") throw Error("Apenas o administrador pode alterar esta senha.");
-  if (newPassword.length < 12) throw Error("Use pelo menos 12 caracteres para a senha de exclusão geral.");
-  await confirmAccountPassword(accountPassword);
+  if (newPassword.length < 6) throw Error("Use pelo menos 6 caracteres para a senha de exclusão geral.");
   const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("");
   const hash = await resetHash(newPassword,salt);
   await runTransaction(db!, async tx => {
