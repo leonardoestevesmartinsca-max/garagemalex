@@ -191,16 +191,18 @@ service cloud.firestore {
           let itemPath = pathFor('externalItems',d.get('sourceId',''));
           let order = getAfter(orderPath).data;
           return d.get('purchaseId','') == '' && key(d.get('orderId','')) && existsAfter(orderPath) &&
-            order.status == 'concluida' && txt(d.get('component',''),1000) && d.get('component','').size() > 0 &&
+            order.status in ['aberta','agendada','em_execucao','concluida'] && txt(d.get('component',''),1000) && d.get('component','').size() > 0 &&
             ((d.get('componentType','') == 'peca' && key(d.get('sourceId','')) && existsAfter(itemPath) &&
               getAfter(itemPath).data.orderId == d.orderId && d.installments == getAfter(itemPath).data.get('installments',1) &&
               d.installment <= d.installments && d.amount <= getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost &&
               (d.installments > 1 || d.amount == getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost)) ||
-             (d.get('componentType','') == 'mao_de_obra' && d.get('sourceId','') == 'labor' && order.mode == 'externa' &&
-              order.labor > 0 && d.installment == 1 && d.installments == 1 && d.amount == order.labor));
+             (d.get('componentType','') == 'mao_de_obra' && d.get('sourceId','') == 'labor' && order.labor > 0 && d.installments == order.get('installments',1) &&
+              d.installment <= d.installments && d.amount <= order.labor &&
+              (d.installments > 1 || d.amount == order.labor)));
         }
         function valid(d) {
-          return fields(d,['cancelled','purchaseId','orderId','sourceId','componentType','component','supplierName','responsible','amount','installment','installments','dueDate','paid']) &&
+          return fields(d,['cancelled','purchaseId','orderId','sourceId','componentType','component','supplierName','responsible','amount','installment','installments','dueDate','paymentMethod','paid']) &&
+            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao'] &&
             ((key(d.get('purchaseId','')) && d.get('orderId','') == '' && existsAfter(pathFor('purchases',d.purchaseId))) || orderSource(d)) &&
             label(d.supplierName) && label(d.responsible) && num(d.amount,999999999999) &&
             d.amount > 0 && num(d.installments,12) && d.installments > 0 &&
@@ -397,7 +399,9 @@ service cloud.firestore {
         allow update: if allowed(['admin']) && resource.data.status == 'cancelada' && resource.data.get('deleted',false) == false && request.resource.data.deleted == true && changed(['deleted']) && !exists(pathFor('deletionLogs',id)) && getAfter(pathFor('deletionLogs',id)).data.orderId == id;
 
         function valid(d) {
-          return fields(d,['sequence','deleted','cancelled','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty']) &&
+          return fields(d,['sequence','deleted','cancelled','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty','paymentMethod','dueDate','installments','laborBilled']) &&
+            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao'] && optionalDate(d.get('dueDate','')) &&
+            num(d.get('installments',1),12) && d.get('installments',1) > 0 && d.get('laborBilled',false) is bool &&
             key(d.assetId) && d.type in ['preventiva','corretiva','troca_oleo','revisao','inspecao','outro'] && d.status in ['aberta','agendada','em_execucao','concluida','cancelada'] && date(d.date) &&
             (label(d.executor) || (d.executor == '' && label(d.executorName))) && km(d.get('entryKm',-1)) && km(d.get('exitKm',-1)) &&
             (d.get('exitKm',-1) == -1 || d.exitKm >= d.get('entryKm',-1)) && txt(d.get('notes',''),2000) &&
@@ -471,7 +475,8 @@ service cloud.firestore {
       }
       match /externalItems/{id} {
         function valid(d) {
-          return fields(d,['orderId','name','brand','qty','unitCost','date','supplierName','installments']) && txt(d.get('supplierName',''),250) &&
+          return fields(d,['orderId','name','brand','qty','unitCost','date','supplierName','installments','paymentMethod','dueDate','billingPosted']) &&
+            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao'] && optionalDate(d.get('dueDate','')) && d.get('billingPosted',false) is bool && txt(d.get('supplierName',''),250) &&
             key(d.orderId) && label(d.name) && txt(d.brand,250) && num(d.qty,1000000) && d.qty > 0 &&
             num(d.unitCost,999999999) && date(d.date) && num(d.get('installments',1),12) && d.get('installments',1) > 0 &&
             (d.qty * d.unitCost == 0 || d.qty * d.unitCost >= d.get('installments',1));

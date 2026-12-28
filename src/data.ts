@@ -306,11 +306,12 @@ export async function complete(
     });
     const workshop = order.executorName || order.location;
     for (const part of knownExternalItems) {
+      if (part.billingPosted) continue;
       const total = part.qty * part.unitCost;
       const installments = part.installments || 1;
       const installmentBase = Math.floor(total / installments);
       const remainder = total % installments;
-      const [year, month, day] = part.date.split("-").map(Number);
+      const [year, month, day] = (part.dueDate || part.date).split("-").map(Number);
       for (let i = 0; i < installments; i++) {
         const due = new Date(Date.UTC(year, month - 1 + i, 1));
         const lastDay = new Date(
@@ -345,12 +346,13 @@ export async function complete(
           installment: i + 1,
           installments,
           dueDate: due.toISOString().slice(0, 10),
+          paymentMethod: part.paymentMethod || "boleto",
           paid: false,
           ...created(),
         });
       }
     }
-    if (order.mode === "externa" && order.labor > 0) {
+    if (order.mode === "externa" && order.labor > 0 && !order.laborBilled) {
       tx.set(laborPayable, {
         purchaseId: "",
         orderId: id,
@@ -362,7 +364,8 @@ export async function complete(
         amount: order.labor,
         installment: 1,
         installments: 1,
-        dueDate: date,
+        dueDate: order.dueDate || date,
+        paymentMethod: order.paymentMethod || "boleto",
         paid: false,
         ...created(),
       });
@@ -378,12 +381,20 @@ export async function external(id: string, v: Record<string, any>) {
     throw Error("O valor da peça deve cobrir ao menos um centavo em cada parcela.");
   const partData = { ...v };
   delete partData.paymentTerms;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v.dueDate) || !v.paymentMethod) throw Error("Informe forma e vencimento do pagamento.");
   const part = doc(base("externalItems")),
     target = ref("orders", id);
+  const payableRefs = Array.from({length: installments}, () => doc(base("payables")));
   await runTransaction(db!, async (tx) => {
     const o = (await tx.get(target)).data();
     if (!o || !isOpen(o.status)) throw Error("A OS precisa estar aberta.");
-    tx.set(part, { ...partData, installments, orderId: id, ...created() });
+    tx.set(part, { ...partData, installments, billingPosted: total > 0, orderId: id, ...created() });
+    for (let i = 0; i < installments && total > 0; i++) {
+      const [year, month, day] = v.dueDate.split("-").map(Number);
+      const due = new Date(Date.UTC(year, month - 1 + i, 1));
+      due.setUTCDate(Math.min(day, new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate()));
+      tx.set(payableRefs[i], {purchaseId: "", orderId: id, sourceId: part.id, componentType: "peca", supplierName: v.supplierName || o.executorName || o.location, responsible: o.executorName || o.location, component: "Peça: " + v.name + " — " + v.qty + " × " + money(v.unitCost), amount: Math.floor(total / installments) + (i < total % installments ? 1 : 0), installment: i + 1, installments, dueDate: due.toISOString().slice(0, 10), paymentMethod: v.paymentMethod, paid: false, ...created()});
+    }
     tx.update(target, {
       directCost: (o.directCost || 0) + v.qty * v.unitCost,
       lastExternalId: part.id,
@@ -402,7 +413,7 @@ export async function importFleet(data: Record<string, any>[]) {
     );
   });
 }
-export async function purchaseLines(lines: Record<string, any>[], supplierName?: string, terms?: {responsible: string; installments: number; dueDate: string}) {
+export async function purchaseLines(lines: Record<string, any>[], supplierName?: string, terms?: {responsible: string; installments: number; dueDate: string; paymentMethod: string}) {
   const batch = writeBatch(db!),
     orderRef = doc(base("purchases")).id;
   if (supplierName !== undefined) {
@@ -411,7 +422,7 @@ export async function purchaseLines(lines: Record<string, any>[], supplierName?:
     batch.set(supplier, {name: supplierName, contact: "", city: "", taxId: "", ...created()});
     lines = lines.map(row => ({...row, supplierId: supplier.id}));
   }
-  if (terms && (!terms.responsible.trim() || !Number.isInteger(terms.installments) || terms.installments < 1 || terms.installments > 36 || !/^\d{4}-\d{2}-\d{2}$/.test(terms.dueDate))) throw Error("Confira responsável, vencimento e parcelas (1 a 36).");
+  if (terms && (!terms.responsible.trim() || !Number.isInteger(terms.installments) || terms.installments < 1 || terms.installments > 36 || !/^\d{4}-\d{2}-\d{2}$/.test(terms.dueDate) || !terms.paymentMethod)) throw Error("Confira responsável, vencimento e parcelas (1 a 36).");
   for (const row of lines) {
     const purchaseRef = doc(base("purchases"));
     batch.set(purchaseRef, {
@@ -433,7 +444,7 @@ export async function purchaseLines(lines: Record<string, any>[], supplierName?:
           purchaseId: purchaseRef.id, supplierName: row.supplierName, responsible: terms.responsible,
           amount: Math.floor(total / terms.installments) + (i < total % terms.installments ? 1 : 0),
           installment: i + 1, installments: terms.installments, dueDate: date.toISOString().slice(0,10),
-          paid: false, ...created()
+          paymentMethod: terms.paymentMethod, paid: false, ...created()
         });
       }
     }
@@ -468,7 +479,10 @@ export const reservationsForOrder = (id: string) =>
 
 export async function openOrder(order: Record<string, any>, lotId: string, qty: number) {
   if ((lotId || qty) && (!lotId || !Number.isSafeInteger(qty) || qty < 1)) throw Error("Selecione o lote e informe a quantidade.");
+  const installments = Number(order.installments || 1);
+  if (!Number.isInteger(installments) || installments < 1 || installments > 12 || (order.labor > 0 && order.labor < installments) || !order.paymentMethod || !/^\d{4}-\d{2}-\d{2}$/.test(order.dueDate)) throw Error("Confira forma, parcelas e vencimento do pagamento.");
   const target = doc(base("orders")), movement = doc(base("movements"));
+  const payableRefs = Array.from({length: installments}, () => doc(base("payables")));
   const counter = ref("counters", "orders");
   await runTransaction(db!, async tx => {
     const current = (await tx.get(counter)).data();
@@ -476,7 +490,13 @@ export async function openOrder(order: Record<string, any>, lotId: string, qty: 
     const lot = lotId ? (await tx.get(ref("lots", lotId))).data() : null;
     if (lotId && (!lot || qty > lot.balance - (lot.reserved || 0))) throw Error("Saldo insuficiente no lote.");
     tx.set(counter, {value: sequence, orderId: target.id});
-    tx.set(target, {...order, sequence, materials: lot ? qty * lot.unitCost : 0, lastMove: lot ? movement.id : "", ...created()});
+    tx.set(target, {...order, laborBilled: order.labor > 0, sequence, materials: lot ? qty * lot.unitCost : 0, lastMove: lot ? movement.id : "", ...created()});
+    for (let i = 0; i < installments && order.labor > 0; i++) {
+      const [year, month, day] = order.dueDate.split("-").map(Number);
+      const due = new Date(Date.UTC(year, month - 1 + i, 1));
+      due.setUTCDate(Math.min(day, new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate()));
+      tx.set(payableRefs[i], {purchaseId: "", orderId: target.id, sourceId: "labor", componentType: "mao_de_obra", supplierName: order.executorName || order.location, responsible: order.executorName || order.location, component: "Mão de obra — " + order.description, amount: Math.floor(order.labor / installments) + (i < order.labor % installments ? 1 : 0), installment: i + 1, installments, dueDate: due.toISOString().slice(0, 10), paymentMethod: order.paymentMethod, paid: false, ...created()});
+    }
     if (lot) {
       tx.update(ref("lots", lotId), {balance: lot.balance - qty, lastMove: movement.id, ...updated()});
       tx.set(movement, {kind:"consumo", lotId, orderId:target.id, purchaseId:lot.purchaseId, qty, date:order.date, ...created()});

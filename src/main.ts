@@ -516,6 +516,9 @@ async function orderDialog(defaults: Record<string, any>) {
   cache.mechanics = mechanics.map(m => ({...m, name: m.name || m.email?.split("@")[0] || m.id}));
   modal("Nova ordem de serviço", [...forms.orders,
     ["account", "Conta do mecânico (opcional)", "optRef", "mechanics"],
+    ["paymentMethod", "Forma de pagamento", "select", "pix|dinheiro|transferencia|boleto|cartao"],
+    ["installments", "Parcelas (1 para à vista, até 12)", "positive"],
+    ["dueDate", "Vencimento / primeira parcela", "date"],
     ["initialLot", "Peça do estoque (opcional)", "optRef", "lots"],
     ["initialQty", "Quantidade do estoque", "number"]
   ], async values => {
@@ -523,7 +526,7 @@ async function orderDialog(defaults: Record<string, any>) {
     const executor = order.mode === "interna" ? item("mechanics", account)?.email || "" : "";
     await db.openOrder({...order, executor, materials: 0, lastMove: "", completedDate: "",
       status: order.scheduledDate ? "agendada" : "aberta"}, initialLot, initialQty);
-  }, defaults);
+  }, {installments: 1, dueDate: new Date().toISOString().slice(0,10), ...defaults});
 }
 function add(k: string, defaults: Record<string, any> = {}) {
   if (k === "orders") {
@@ -766,6 +769,8 @@ function action(act: string, id: string) {
         ["unitCost", "Custo unitário (R$)", "money"],
         ["date", "Instalação", "date"],
         ["paymentTerms", "Condição de pagamento", "select", "avista|parcelado"],
+        ["paymentMethod", "Forma de pagamento", "select", "pix|dinheiro|transferencia|boleto|cartao"],
+        ["dueDate", "Vencimento / primeira parcela", "date"],
         ["installments", "Número de parcelas (máximo 12)", "positive"],
       ],
       (v) => {
@@ -774,7 +779,7 @@ function action(act: string, id: string) {
         v.installments = v.paymentTerms === "parcelado" ? v.installments : 1;
         return db.external(id, v);
       },
-      { installments: 2 },
+      { installments: 2, dueDate: new Date().toISOString().slice(0,10) },
     );
     return;
   }
@@ -1635,16 +1640,16 @@ function render() {
   }
   if (page === "payments") {
     main.innerHTML = head + panel("Contas a pagar", table(
-      ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Condição", "Vencimento", "Situação", "Ação"],
+      ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Condição", "Forma", "Vencimento", "Situação", "Ação"],
       rows("payables").filter(b => !b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [
         e(b.supplierName), e(b.responsible), e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")), money(b.amount),
         b.installments === 1 ? "À vista" : b.installment + "/" + b.installments,
-        fmtDate(b.dueDate), b.paid ? "Pago" : "Em aberto",
+        e(display(b.paymentMethod || "Não informado")), fmtDate(b.dueDate), b.paid ? "Pago" : "Em aberto",
         ["admin","financeiro"].includes(db.role) ? button("payBill", b.id, b.paid ? "Marcar não pago" : "Marcar pago") : ""
       ])
     )) + panel("Contas pagas", table(
-      ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Parcela", "Vencimento"],
-      rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [e(b.supplierName),e(b.responsible),e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")),money(b.amount),b.installment + "/" + b.installments,fmtDate(b.dueDate)])
+      ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Parcela", "Forma", "Vencimento"],
+      rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [e(b.supplierName),e(b.responsible),e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")),money(b.amount),b.installment + "/" + b.installments,e(display(b.paymentMethod || "Não informado")),fmtDate(b.dueDate)])
     )) + panel("Pagamentos avulsos", table(["Data", "Valor", "Referência"], rows("payments").map(p => [fmtDate(p.date), money(p.amount), e(p.note)])));
     if (can("payments")) $("#add").onclick = () => add("payments");
     return;
@@ -1997,6 +2002,7 @@ function purchaseDialog() {
   );
   const paymentFields: Field[] = [
     ["responsible", "Responsável pela compra", "text"],
+    ["paymentMethod", "Forma de pagamento", "select", "pix|dinheiro|transferencia|boleto|cartao"],
     ["installments", "Parcelas (1 para à vista, até 12)", "positive"],
     ["dueDate", "Vencimento / primeira parcela", "date"]
   ];
@@ -2109,7 +2115,7 @@ function purchaseDialog() {
           ...context,
           ...r,
           supplierName: context.supplierId === "__novo" ? name : label("suppliers", String(context.supplierId)),
-        })), context.supplierId === "__novo" ? name : undefined, terms as {responsible: string; installments: number; dueDate: string},
+        })), context.supplierId === "__novo" ? name : undefined, terms as {responsible: string; installments: number; dueDate: string; paymentMethod: string},
       );
       d.close();
       await load();
