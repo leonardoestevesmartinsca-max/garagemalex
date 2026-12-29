@@ -433,7 +433,7 @@ service cloud.firestore {
             txt(d.get('lastExternalId',''),128) && txt(d.get('planId',''),128) &&
             num(d.get('reservedUnits',0),999999999) && txt(d.get('lastReservation',''),128) &&
             optionalDate(d.get('scheduledDate','')) && (d.status != 'agendada' || date(d.scheduledDate)) &&
-            d.get('priority','normal') in ['normal','alta','critica'] && d.get('mode','interna') in ['interna','externa'];
+            d.get('priority','normal') in ['normal','alta','critica'] && d.get('mode','interna') in ['interna','externa','indefinido'];
         }
         function consumption(d) {
           let m = getAfter(pathFor('movements',d.lastMove)).data;

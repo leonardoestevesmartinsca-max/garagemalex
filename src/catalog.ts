@@ -54,7 +54,7 @@ export const forms: Record<string, Field[]> = {
     ],
     ["date", "Data de abertura", "date"],
     ["scheduledDate", "Data programada", "optionalDate"],
-    ["mode", "Execução", "select", "interna|externa"],
+    ["mode", "Execução", "select", "interna|externa|indefinido"],
     ["priority", "Criticidade", "select", "normal|alta|critica"],
     ["executorName", "Nome do mecânico ou da oficina", "text"],
     ["entryKm", "Quilometragem de entrada", "km"],

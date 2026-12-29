@@ -512,6 +512,11 @@ export const reservationsForOrder = (id: string) =>
 export type StockPartLine = {lotId: string; qty: number};
 export type OfficePartLine = {name: string; qty: number; unitCost: number};
 export async function openOrder(order: Record<string, any>, stock: StockPartLine[], office: OfficePartLine[]) {
+  if (order.mode === "indefinido") {
+    order.executor = "";
+    order.executorName = order.executorName?.trim() || "A definir";
+    order.location = order.location?.trim() || "A definir";
+  }
   if (stock.length + office.length > 10) throw Error("Selecione até 10 peças por OS.");
   if (new Set(stock.map(line => line.lotId)).size !== stock.length ||
       stock.some(line => !line.lotId || !Number.isSafeInteger(line.qty) || line.qty < 1) ||

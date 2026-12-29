@@ -898,11 +898,13 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
       date:order.date,endDate:"2027-03-11",coverage:"Peças da OS 0003",...create("gerente")});
     assert.equal((await getDocFromServer(warranty)).get("endDate"),"2027-03-11");
   });
-  await t.test("OS sem valor e forma de pagamento pode ser aberta", async () => {
+  await t.test("OS com execução indefinida e sem cobrança pode ser aberta", async () => {
     const os = f(manager,"orders","os-sem-valor");
-    await setDoc(os,{...order,labor:0,paymentMethod:"nao_informado",dueDate:"",installments:1,
+    await setDoc(os,{...order,mode:"indefinido",executor:"",executorName:"A definir",location:"A definir",
+      labor:0,paymentMethod:"nao_informado",dueDate:"",installments:1,
       laborBilled:false,billTotal:0,billComponent:"OS sem valores",...create("gerente")});
     assert.equal((await getDocFromServer(os)).get("labor"),0);
+    assert.equal((await getDocFromServer(os)).get("mode"),"indefinido");
   });
   await t.test("Edição de OS aberta troca peça e cobrança, com trilha de correção", async () => {
     const id = "os-edicao-test", editId = id + "-v1";

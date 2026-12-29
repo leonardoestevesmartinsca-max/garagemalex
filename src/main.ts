@@ -267,7 +267,7 @@ const deps: Record<string, string[]> = {
     "warrantyClaims",
     "settings",
   ],
-  payments: ["payables", "payments", "orders", "purchases", "refunds"],
+  payments: ["payables", "payments", "orders", "purchases", "parts", "assets", "refunds"],
   settings: ["settings","invites"],
   members: ["members"],
   deletionLogs: ["deletionLogs", "refundRequests"],
@@ -460,7 +460,13 @@ function modal(
   const mode = d.querySelector<HTMLSelectElement>('[name=mode]');
   const responsible = d.querySelector<HTMLInputElement>('[name=executorName]');
   if (mode && responsible) {
-    const refresh = () => { responsible.parentElement!.firstChild!.textContent = mode.value === "externa" ? "Nome da oficina / fornecedor" : "Nome do mecânico"; };
+    const location = d.querySelector<HTMLInputElement>('[name=location]');
+    const refresh = () => {
+      const undefinedExecution = mode.value === "indefinido";
+      responsible.parentElement!.firstChild!.textContent = mode.value === "externa" ? "Nome da oficina / fornecedor" : undefinedExecution ? "Responsável (a definir)" : "Nome do mecânico";
+      responsible.required = !undefinedExecution;
+      if (location) location.required = !undefinedExecution;
+    };
     mode.addEventListener("change", refresh);
     refresh();
   }
@@ -623,6 +629,8 @@ async function editOrderDialog(order: Row) {
   ];
   const defaults = {...order, labor: order.labor / 100, installments: order.installments || 1,
     paymentMethod: order.paymentMethod === "nao_informado" ? "" : order.paymentMethod || "", dueDate: order.dueDate || "",
+    executorName: order.mode === "indefinido" && order.executorName === "A definir" ? "" : order.executorName,
+    location: order.mode === "indefinido" && order.location === "A definir" ? "" : order.location,
     account: cache.mechanics.find(m => m.email === order.executor)?.id || ""};
   const dialog = modal("Editar " + label("orders",order.id),fields, async values => {
     const {account, editReason, ...details} = values;
@@ -715,6 +723,10 @@ function action(act: string, id: string) {
   if (act === "payBill") {
     const bill = item("payables", id);
     if (bill && confirm("Confirmar alteração do pagamento?")) db.edit("payables", id, {paid: !bill.paid}).then(load).catch(x => alert(err(x)));
+    return;
+  }
+  if (act === "billDetail") {
+    billDetail(id);
     return;
   }
   if (act === "editMember" && db.role === "admin") {
@@ -980,6 +992,65 @@ function panel(title: string, body: string) {
   return (
     '<section class="panel"><h2>' + e(title) + "</h2>" + body + "</section>"
   );
+}
+function billCondition(bill: Row) {
+  return bill.installments === 1 ? "À vista" : `Parcelado · ${bill.installment}/${bill.installments}`;
+}
+function billReport(bill: Row) {
+  const order = bill.orderId ? item("orders", bill.orderId) : null;
+  const purchase = bill.purchaseId ? item("purchases", bill.purchaseId) : null;
+  const vehicle = order ? item("assets", order.assetId) : null;
+  const detail = bill.component || (order ? "Ordem de serviço" : "Compra de peças");
+  const origin = order
+    ? `OS ${order.sequence ? String(order.sequence).padStart(4, "0") : order.id}`
+    : purchase ? `Compra ${purchase.orderRef || purchase.id}` : "Lançamento avulso";
+  const lines: (string | number)[][] = [
+    ["Origem", e(origin)],
+    ["Fornecedor", e(bill.supplierName || "—")],
+    ["Responsável / oficina", e(bill.responsible || "—")],
+    ["Valor desta cobrança", money(bill.amount)],
+    ["Condição", e(billCondition(bill))],
+    ["Forma de pagamento", e(bill.paymentMethod === "nao_informado" ? "Não informada" : display(bill.paymentMethod || "Não informada"))],
+    ["Vencimento", fmtDate(bill.dueDate)],
+    ["Situação", bill.paid ? "Paga" : "Em aberto"],
+  ];
+  if (vehicle) lines.push(["Veículo", e(vehicle.plate || vehicle.id)]);
+  if (order) {
+    lines.push(["Serviço", e(order.description || "—")]);
+    lines.push(["Execução", e(display(order.mode || "indefinido"))]);
+    lines.push(["Mão de obra da OS", money(order.labor || 0)]);
+    lines.push(["Peças da oficina", money(order.directCost || 0)]);
+    if (order.billTotal !== undefined) lines.push(["Total da cobrança da OS", money(order.billTotal)]);
+    if (order.notes) lines.push(["Observações da OS", e(order.notes)]);
+  }
+  if (purchase) {
+    lines.push(["Peça comprada", e(label("parts", purchase.partId))]);
+    lines.push(["Quantidade", purchase.qty || 0]);
+    lines.push(["Valor unitário", money(purchase.unitCost || 0)]);
+    lines.push(["Desconto", money(purchase.discount || 0)]);
+    lines.push(["Frete", money(purchase.freight || 0)]);
+    lines.push(["Total da compra", money(purchaseValue(purchase))]);
+    if (purchase.invoice) lines.push(["Nota fiscal", e(purchase.invoice)]);
+  }
+  return `<h2>Relatório detalhado da cobrança</h2>${table(["Campo", "Informação"], lines)}<h3>Composição do valor</h3><p class="bill-composition">${e(detail)}</p>`;
+}
+function billDetail(id: string) {
+  const bill = item("payables", id);
+  if (!bill) return;
+  const report = billReport(bill);
+  const dialog = document.createElement("dialog");
+  dialog.className = "bill-report";
+  dialog.innerHTML = report + '<div class="actions"><button type="button" id="printBill">Imprimir / salvar PDF</button><button type="button" class="link" id="closeBill">Fechar</button></div>';
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.querySelector<HTMLButtonElement>("#closeBill")!.onclick = () => dialog.close();
+  dialog.querySelector<HTMLButtonElement>("#printBill")!.onclick = () => {
+    const popup = window.open("", "_blank");
+    if (!popup) { alert("Permita janelas para gerar o relatório."); return; }
+    popup.document.write("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'><title>Relatório detalhado da cobrança</title><style>body{font:14px/1.5 Arial;color:#172b25;padding:24px}h2{margin-bottom:20px}table{width:100%;border-collapse:collapse;table-layout:fixed}tr{break-inside:avoid}td,th{border-bottom:1px solid #ccd5ce;text-align:left;padding:8px;overflow-wrap:anywhere}.bill-composition{white-space:pre-wrap;overflow-wrap:anywhere}@page{size:A4 portrait;margin:15mm}</style></head><body>" + report + "</body></html>");
+    popup.document.close(); popup.focus(); setTimeout(() => popup.print(), 250);
+  };
+  dialog.showModal();
 }
 function plan(r: Row) {
   const a = item("assets", r.assetId),
@@ -1754,18 +1825,18 @@ function render() {
     return;
   }
   if (page === "payments") {
-    main.innerHTML = head + panel("Contas a pagar", table(
-      ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Condição", "Forma", "Vencimento", "Situação", "Ação"],
-      rows("payables").filter(b => !b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [
-        e(b.supplierName), e(b.responsible), e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")), money(b.amount),
-        b.installments === 1 ? "À vista" : b.installment + "/" + b.installments,
-        e(b.paymentMethod === "nao_informado" ? "Não informado" : display(b.paymentMethod || "Não informado")), fmtDate(b.dueDate), b.paid ? "Pago" : "Em aberto",
-        ["admin","financeiro"].includes(db.role) ? button("payBill", b.id, b.paid ? "Marcar não pago" : "Marcar pago") : ""
-      ])
-    )) + panel("Contas pagas", table(
-      ["Fornecedor", "Responsável", "Detalhe do pagamento", "Valor", "Parcela", "Forma", "Vencimento"],
-      rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate)).map(b => [e(b.supplierName),e(b.responsible),e(b.component || (b.orderId ? "Ordem de serviço" : "Compra de peças")),money(b.amount),b.installment + "/" + b.installments,e(b.paymentMethod === "nao_informado" ? "Não informado" : display(b.paymentMethod || "Não informado")),fmtDate(b.dueDate)])
-    )) + panel("Pagamentos avulsos", table(["Data", "Valor", "Referência"], rows("payments").map(p => [fmtDate(p.date), money(p.amount), e(p.note)])));
+    const unpaid = rows("payables").filter(b => !b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate));
+    const paid = rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate));
+    const headers = ["Fornecedor", "Responsável/Oficina", "Valor", "Condição", "Forma de pg", "Vencimento", "Ação"];
+    const cells = (b: Row, isPaid: boolean) => [
+      e(b.supplierName || "—"), e(b.responsible || "—"), money(b.amount), e(billCondition(b)),
+      e(b.paymentMethod === "nao_informado" ? "Não informada" : display(b.paymentMethod || "Não informada")), fmtDate(b.dueDate),
+      isPaid ? button("billDetail", b.id, "Ver relatório") : ["admin", "financeiro"].includes(db.role) ? button("payBill", b.id, "Marcar pago") : button("billDetail", b.id, "Ver relatório"),
+    ];
+    const rowLink = (b: Row) => ` data-act="billDetail" data-id="${e(b.id)}" tabindex="0" role="button" aria-label="Abrir relatório detalhado da cobrança de ${e(b.supplierName || "fornecedor")}"`;
+    main.innerHTML = head + panel("Cobranças em aberto", '<div class="bill-table">' + table(headers, unpaid.map(b => cells(b, false)), unpaid.map(rowLink)) + '</div>') +
+      panel("Contas pagas", '<div class="bill-table">' + table(headers, paid.map(b => cells(b, true)), paid.map(rowLink)) + '</div>') +
+      panel("Pagamentos avulsos", table(["Data", "Valor", "Referência"], rows("payments").map(p => [fmtDate(p.date), money(p.amount), e(p.note)])));
     if (can("payments")) $("#add").onclick = () => add("payments");
     return;
   }
@@ -2025,12 +2096,13 @@ document.addEventListener("click", (ev) => {
 });
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Enter" && ev.key !== " ") return;
+  if ((ev.target as HTMLElement).closest("button, a")) return;
   const row = (ev.target as HTMLElement).closest<HTMLTableRowElement>(
-    'tr[data-act="detail"]',
+    'tr[data-act="detail"], tr[data-act="billDetail"]',
   );
   if (!row) return;
   ev.preventDefault();
-  action("detail", row.dataset.id!);
+  action(row.dataset.act!, row.dataset.id!);
 });
 window.addEventListener("hashchange", () => {
   document.querySelector("aside")?.classList.remove("open");

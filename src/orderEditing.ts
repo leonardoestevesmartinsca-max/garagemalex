@@ -8,6 +8,11 @@ type OfficeLine = {name:string; qty:number; unitCost:number};
 const samePart = (a:OfficeLine,b:OfficeLine) => a.name === b.name && a.qty === b.qty && a.unitCost === b.unitCost;
 
 export async function editOpenOrder(id:string, details:Record<string,any>, stock:StockLine[], office:OfficeLine[], reason:string) {
+  if (details.mode === 'indefinido') {
+    details.executor = '';
+    details.executorName = details.executorName?.trim() || 'A definir';
+    details.location = details.location?.trim() || 'A definir';
+  }
   if (!['admin','gerente'].includes(role)) throw Error('Apenas administrador ou gerente pode editar a OS.');
   if (!reason.trim()) throw Error('Informe o motivo da correção.');
   if (stock.length + office.length > 10 || new Set(stock.map(s=>s.lotId)).size !== stock.length ||
