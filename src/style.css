@@ -247,20 +247,21 @@ tr[data-act="billDetail"]:focus-visible {
 }
 .bill-report { width: min(760px, 95%); }
 .bill-composition { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
-.bill-table td:nth-child(3) { font-weight: 700; white-space: nowrap; }
+.bill-table td:nth-child(4) { font-weight: 700; white-space: nowrap; }
 @media (max-width: 760px) {
   .bill-table table, .bill-table tbody, .bill-table tr, .bill-table td { display: block; min-width: 0; width: 100%; }
   .bill-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
   .bill-table tr { margin: 0 0 12px; padding: 10px; border: 1px solid #668176; border-radius: 12px; }
   .bill-table td { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 5px 0; border: 0; overflow-wrap: anywhere; }
   .bill-table td::before { color: #b7cbbd; font-weight: 600; flex: 0 0 42%; }
-  .bill-table td:nth-child(1)::before { content: "Fornecedor"; }
-  .bill-table td:nth-child(2)::before { content: "Responsável/Oficina"; }
-  .bill-table td:nth-child(3)::before { content: "Valor"; }
-  .bill-table td:nth-child(4)::before { content: "Condição"; }
-  .bill-table td:nth-child(5)::before { content: "Forma de pg"; }
-  .bill-table td:nth-child(6)::before { content: "Vencimento"; }
-  .bill-table td:nth-child(7)::before { content: "Ação"; }
+  .bill-table td:nth-child(1)::before { content: "OS"; }
+  .bill-table td:nth-child(2)::before { content: "Fornecedor"; }
+  .bill-table td:nth-child(3)::before { content: "Responsável/Oficina"; }
+  .bill-table td:nth-child(4)::before { content: "Valor"; }
+  .bill-table td:nth-child(5)::before { content: "Condição"; }
+  .bill-table td:nth-child(6)::before { content: "Forma de pg"; }
+  .bill-table td:nth-child(7)::before { content: "Vencimento"; }
+  .bill-table td:nth-child(8)::before { content: "Ação"; }
 }
 .asset-open-link {
   display: block;

@@ -996,6 +996,11 @@ function panel(title: string, body: string) {
 function billCondition(bill: Row) {
   return bill.installments === 1 ? "À vista" : `Parcelado · ${bill.installment}/${bill.installments}`;
 }
+function billOrderNumber(bill: Row) {
+  if (!bill.orderId) return "Sem OS";
+  const order = item("orders", bill.orderId);
+  return order?.sequence ? `OS ${String(order.sequence).padStart(4, "0")}` : `OS ${bill.orderId.slice(0, 7)}`;
+}
 function billReport(bill: Row) {
   const order = bill.orderId ? item("orders", bill.orderId) : null;
   const purchase = bill.purchaseId ? item("purchases", bill.purchaseId) : null;
@@ -1827,9 +1832,9 @@ function render() {
   if (page === "payments") {
     const unpaid = rows("payables").filter(b => !b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate));
     const paid = rows("payables").filter(b => b.paid).sort((a,b) => a.dueDate.localeCompare(b.dueDate));
-    const headers = ["Fornecedor", "Responsável/Oficina", "Valor", "Condição", "Forma de pg", "Vencimento", "Ação"];
+    const headers = ["OS", "Fornecedor", "Responsável/Oficina", "Valor", "Condição", "Forma de pg", "Vencimento", "Ação"];
     const cells = (b: Row, isPaid: boolean) => [
-      e(b.supplierName || "—"), e(b.responsible || "—"), money(b.amount), e(billCondition(b)),
+      e(billOrderNumber(b)), e(b.supplierName || "—"), e(b.responsible || "—"), money(b.amount), e(billCondition(b)),
       e(b.paymentMethod === "nao_informado" ? "Não informada" : display(b.paymentMethod || "Não informada")), fmtDate(b.dueDate),
       isPaid ? button("billDetail", b.id, "Ver relatório") : ["admin", "financeiro"].includes(db.role) ? button("payBill", b.id, "Marcar pago") : button("billDetail", b.id, "Ver relatório"),
     ];
