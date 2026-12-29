@@ -898,6 +898,45 @@ test("Papéis por empresa, recebimento parcelado, concorrência e custo históri
       date:order.date,endDate:"2027-03-11",coverage:"Peças da OS 0003",...create("gerente")});
     assert.equal((await getDocFromServer(warranty)).get("endDate"),"2027-03-11");
   });
+  await t.test("OS sem valor e forma de pagamento pode ser aberta", async () => {
+    const os = f(manager,"orders","os-sem-valor");
+    await setDoc(os,{...order,labor:0,paymentMethod:"nao_informado",dueDate:"",installments:1,
+      laborBilled:false,billTotal:0,billComponent:"OS sem valores",...create("gerente")});
+    assert.equal((await getDocFromServer(os)).get("labor"),0);
+  });
+  await t.test("Edição de OS aberta troca peça e cobrança, com trilha de correção", async () => {
+    const id = "os-edicao-test", editId = id + "-v1";
+    const os = f(manager,"orders",id), plan = f(manager,"orderEdits",editId);
+    await setDoc(os,{...order,executor:"",executorName:"Oficina Modelo",mode:"externa",directCost:0,
+      lastExternalId:"",paymentMethod:"pix",dueDate:"2026-04-10",installments:1,...create("gerente")});
+    await runTransaction(manager,async tx=>{
+      const original=(await tx.get(os)).data();
+      const next={description:"Serviço corrigido",labor:20000,laborBilled:true,billTotal:29000,
+        billComponent:"Mão de obra: R$ 200,00 · Filtro: R$ 90,00",editVersion:1,lastEditId:editId,
+        editPending:true};
+      tx.set(plan,{orderId:id,version:1,reason:"Valor lançado errado",status:"pendente",
+        details:next,stock:[],office:[{name:"Filtro",qty:1,unitCost:9000}],
+        actor:"gerente@teste.local",...create("gerente")});
+      tx.update(os,{...next,...update("gerente")});
+    });
+    const part=f(manager,"externalItems",editId+"-piece-0");
+    const line=writeBatch(manager);
+    line.set(part,{orderId:id,name:"Filtro",brand:"",qty:1,unitCost:9000,date:order.date,
+      supplierName:"Oficina Modelo",installments:1,paymentMethod:"pix",dueDate:"2026-04-10",
+      billingPosted:true,...create("gerente")});
+    line.update(os,{directCost:9000,lastExternalId:part.id,...update("gerente")});
+    await line.commit();
+    await setDoc(f(manager,"payables",editId+"-bill-1"),{purchaseId:"",orderId:id,
+      sourceId:editId,componentType:"os_edicao",supplierName:"Oficina Modelo",responsible:"Oficina Modelo",
+      component:"Mão de obra: R$ 200,00 · Filtro: R$ 90,00",amount:29000,installment:1,
+      installments:1,dueDate:"2026-04-10",paymentMethod:"pix",paid:false,...create("gerente")});
+    const finish=writeBatch(manager);
+    finish.update(plan,{status:"concluida",...update("gerente")});
+    finish.update(os,{editPending:false,...update("gerente")});
+    await finish.commit();
+    assert.equal((await getDocFromServer(os)).get("directCost"),9000);
+    await denied(updateDoc(os,{description:"Edição sem plano",...update("gerente")}));
+  });
   await t.test("Migração preserva valor e restringe mudanças ao admin", async () => {
     const bill = f(buyer, "payables", "conta-legada");
     await setDoc(bill, {

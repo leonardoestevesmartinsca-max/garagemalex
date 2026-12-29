@@ -135,14 +135,16 @@ service cloud.firestore {
       }
       match /warranties/{id} {
         function valid(d) {
-          return fields(d,['assetId','orderId','issuer','type','date','endDate','coverage']) &&
+          return fields(d,['assetId','orderId','issuer','type','date','endDate','coverage','cancelled']) &&
             (d.assetId == '' || ref('assets',d.assetId)) &&
-            (d.orderId == '' || (ref('orders',d.orderId) && (d.assetId == '' || get(pathFor('orders',d.orderId)).data.assetId == d.assetId))) &&
+            (d.orderId == '' || (ref('orders',d.orderId) && (d.assetId == '' || getAfter(pathFor('orders',d.orderId)).data.assetId == d.assetId))) &&
             label(d.issuer) && d.type in ['instalacao','servico'] && date(d.date) && optionalDate(d.endDate) &&
             (d.endDate == '' || d.endDate >= d.date) && txt(d.coverage,2000);
         }
         allow read: if member();
         allow create: if allowed(['admin','gerente','comprador']) && created(request.resource.data) && valid(request.resource.data);
+        allow update: if managing() && changed(['assetId','issuer','date','endDate','cancelled']) && valid(request.resource.data) &&
+          key(resource.data.orderId) && getAfter(pathFor('orders',resource.data.orderId)).data.get('editPending',false) == true;
       }
       match /settings/{id} {
         function resetSecret(d) {
@@ -190,7 +192,7 @@ service cloud.firestore {
           request.resource.data.closedDate >= resource.data.date && request.resource.data.resolution.size() > 0;
       }
       match /payables/{id} {
-        allow update: if allowed(['admin']) && changed(['cancelled']) && request.resource.data.cancelled == true;
+        allow update: if managing() && changed(['cancelled']) && request.resource.data.cancelled == true && !resource.data.paid && !resource.data.get('cancelled',false) && key(resource.data.get('orderId','')) && getAfter(pathFor('orders',resource.data.orderId)).data.get('editPending',false) == true;
         function orderSource(d) {
           let orderPath = pathFor('orders',d.get('orderId',''));
           let itemPath = pathFor('externalItems',d.get('sourceId',''));
@@ -209,6 +211,7 @@ service cloud.firestore {
               d.installments == getAfter(itemPath).data.installments && d.installments == order.get('installments',1) &&
               d.installment <= d.installments && d.amount <= order.labor + getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost &&
               (d.installments > 1 || d.amount == order.labor + getAfter(itemPath).data.qty * getAfter(itemPath).data.unitCost)) ||
+             (d.get('componentType','') == 'os_edicao' && key(d.get('sourceId','')) && order.get('lastEditId','') == d.sourceId && order.get('editPending',false) == true && d.installments == order.get('installments',1) && d.installment <= d.installments && d.amount <= order.get('billTotal',0) && (d.installments > 1 || d.amount == order.get('billTotal',0))) ||
              (d.get('componentType','') == 'os_lote' && d.get('sourceId','') == 'bundle' &&
               order.get('initialExternalIds',[]).size() > 0 && d.installments == order.get('installments',1) &&
               d.installment <= d.installments && d.amount <= order.get('billTotal',0) &&
@@ -230,7 +233,7 @@ service cloud.firestore {
           resource.data.get('paymentMethod','') == '' && changed(['paymentMethod']) &&
           request.resource.data.paymentMethod == 'nao_informado';
         allow update: if allowed(['admin','financeiro']) && !resource.data.get('cancelled',false) &&
-          resource.data.get('componentType','') == 'os_lote' && changed(['paid']);
+          resource.data.get('componentType','') in ['os_lote','os_edicao'] && changed(['paid']);
         allow update: if allowed(['admin','financeiro']) && !resource.data.get('cancelled',false) && changed(['paid']) && valid(request.resource.data);
       }
       match /payments/{id} {
@@ -418,10 +421,8 @@ service cloud.firestore {
         allow update: if allowed(['admin']) && resource.data.status == 'cancelada' && resource.data.get('deleted',false) == false && request.resource.data.deleted == true && changed(['deleted']) && !exists(pathFor('deletionLogs',id)) && getAfter(pathFor('deletionLogs',id)).data.orderId == id;
 
         function valid(d) {
-          return fields(d,['sequence','deleted','cancelled','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty','paymentMethod','dueDate','installments','laborBilled','initialMoveIds','initialExternalIds','billTotal','billComponent','initialOfficeLines','initialStockLines']) &&
-            d.get('initialMoveIds',[]) is list && d.get('initialMoveIds',[]).size() <= 10 &&
-            d.get('initialExternalIds',[]) is list && d.get('initialExternalIds',[]).size() <= 10 &&
-            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao'] && optionalDate(d.get('dueDate','')) &&
+          return fields(d,['sequence','deleted','cancelled','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty','paymentMethod','dueDate','installments','laborBilled','initialMoveIds','initialExternalIds','billTotal','billComponent','initialOfficeLines','initialStockLines','editVersion','lastEditId','editPending','lastEditExternalId']) &&
+            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao','nao_informado'] && optionalDate(d.get('dueDate','')) &&
             num(d.get('installments',1),12) && d.get('installments',1) > 0 && d.get('laborBilled',false) is bool &&
             key(d.assetId) && d.type in ['preventiva','corretiva','troca_oleo','revisao','inspecao','outro'] && d.status in ['aberta','agendada','em_execucao','concluida','cancelada'] && date(d.date) &&
             (label(d.executor) || (d.executor == '' && label(d.executorName))) && km(d.get('entryKm',-1)) && km(d.get('exitKm',-1)) &&
@@ -455,13 +456,15 @@ service cloud.firestore {
             (d.status == 'cancelada' && resource.data.get('reservedUnits',0) == 0 && resource.data.lastMove == '' && resource.data.get('lastExternalId','') == '');
         }
         function completion(d) {
-          return resource.data.get('reservedUnits',0) == 0 && d.status == 'concluida' && date(d.completedDate) && d.completedDate >= resource.data.date &&
+          return !resource.data.get('editPending',false) && resource.data.get('reservedUnits',0) == 0 && d.status == 'concluida' && date(d.completedDate) && d.completedDate >= resource.data.date &&
             resource.data.description.size() > 0 && (d.get('planId','') == '' ||
              (key(d.planId) && getAfter(pathFor('plans',d.planId)).data.lastOrderId == id &&
              get(pathFor('plans',d.planId)).data.get('lastOrderId','') != id));
         }
         allow read: if commercial() || (allowed(['mecanico']) && resource.data.executor == request.auth.token.email);
         allow create: if managing() && created(request.resource.data) && valid(request.resource.data) &&
+          request.resource.data.get('initialMoveIds',[]) is list && request.resource.data.get('initialMoveIds',[]).size() <= 10 &&
+          request.resource.data.get('initialExternalIds',[]) is list && request.resource.data.get('initialExternalIds',[]).size() <= 10 &&
           (!('sequence' in request.resource.data) || (request.resource.data.sequence == getAfter(pathFor('counters','orders')).data.value && getAfter(pathFor('counters','orders')).data.orderId == id)) && ref('assets',request.resource.data.assetId) && request.resource.data.status in ['aberta','agendada'] &&
           request.resource.data.completedDate == '' && ((request.resource.data.materials == 0 && request.resource.data.lastMove == '') || initialConsumption(request.resource.data)) &&
           ((request.resource.data.get('directCost',0) == 0 && request.resource.data.get('lastExternalId','') == '') || initialExternal(request.resource.data)) &&
@@ -483,9 +486,25 @@ service cloud.firestore {
               ? d.initialMoveIds.hasAny([d.lastMove]) && d.materials >= m.qty * lot.unitCost
               : d.materials == m.qty * lot.unitCost);
         }
+        function editWorkflow(d) {
+          return managing() && (
+          (!resource.data.get('editPending',false) && d.editPending == true &&
+           num(d.editVersion,999999) && d.editVersion == resource.data.get('editVersion',0) + 1 && key(d.lastEditId) &&
+           changed(['assetId','type','date','executor','location','description','labor','scheduledDate','priority','mode','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty','paymentMethod','dueDate','installments','laborBilled','billTotal','billComponent','editVersion','lastEditId','editPending']) &&
+           existsAfter(pathFor('orderEdits',d.lastEditId))) ||
+          (resource.data.get('editPending',false) && d.editPending == false && changed(['editPending']) &&
+           getAfter(pathFor('orderEdits',resource.data.lastEditId)).data.status == 'concluida') ||
+          (resource.data.get('editPending',false) && changed(['directCost','lastEditExternalId']) &&
+           key(d.lastEditExternalId) && d.lastEditExternalId != resource.data.get('lastEditExternalId','') &&
+           getAfter(pathFor('externalItems',d.lastEditExternalId)).data.get('cancelled',false) == true &&
+           get(pathFor('externalItems',d.lastEditExternalId)).data.orderId == id &&
+           d.directCost == resource.data.directCost - get(pathFor('externalItems',d.lastEditExternalId)).data.qty * get(pathFor('externalItems',d.lastEditExternalId)).data.unitCost));
+        }
         function revise(d) {
           let keys = d.diff(resource.data).affectedKeys();
-          return keys.hasAny(['lastMove','materials'])
+          return keys.hasAny(['editPending','editVersion','lastEditExternalId'])
+            ? editWorkflow(d)
+            : keys.hasAny(['lastMove','materials'])
             ? keys.hasOnly(['lastMove','materials','reservedUnits','updatedAt','updatedBy']) && consumption(d)
             : keys.hasAny(['lastExternalId','directCost'])
               ? keys.hasOnly(['lastExternalId','directCost','updatedAt','updatedBy']) && external(d)
@@ -500,11 +519,27 @@ service cloud.firestore {
             c.kind in ['reserva','liberacao'] && changed(['reservedUnits','lastReservation']) &&
             d.reservedUnits == resource.data.get('reservedUnits',0) + (c.kind == 'reserva' ? c.qty : -c.qty);
         }
-        allow update: if activeOrder(resource.data.status) && !resource.data.get('deleted',false) && !resource.data.get('cancelled',false) && valid(request.resource.data) &&
+        allow update: if activeOrder(resource.data.status) && !resource.data.get('deleted',false) && !resource.data.get('cancelled',false) &&
           request.resource.data.updatedAt == request.time && request.resource.data.updatedBy == request.auth.uid &&
-          (request.resource.data.get('lastReservation','') != resource.data.get('lastReservation','')
-            ? reservationChange(request.resource.data)
-            : canExecute(resource.data) && revise(request.resource.data));
+          (request.resource.data.diff(resource.data).affectedKeys().hasAny(['editPending','editVersion','lastEditExternalId'])
+            ? fields(request.resource.data,['sequence','deleted','cancelled','assetId','type','status','date','executor','location','description','labor','materials','lastMove','completedDate','directCost','lastExternalId','planId','scheduledDate','priority','mode','reservedUnits','lastReservation','executorName','entryKm','exitKm','notes','partWarranty','laborWarranty','paymentMethod','dueDate','installments','laborBilled','initialMoveIds','initialExternalIds','billTotal','billComponent','initialOfficeLines','initialStockLines','editVersion','lastEditId','editPending','lastEditExternalId']) && editWorkflow(request.resource.data)
+            : valid(request.resource.data) && (request.resource.data.get('lastReservation','') != resource.data.get('lastReservation','')
+              ? reservationChange(request.resource.data)
+              : canExecute(resource.data) && revise(request.resource.data)));
+      }
+      match /orderEdits/{id} {
+        allow read: if managing();
+        allow create: if managing() && created(request.resource.data) &&
+          fields(request.resource.data,['orderId','version','reason','status','details','stock','office','actor']) &&
+          key(request.resource.data.orderId) && key(id) &&
+          num(request.resource.data.version,999999) && txt(request.resource.data.reason,500) && request.resource.data.reason.size() > 0 &&
+          request.resource.data.status == 'pendente' && request.resource.data.actor == request.auth.token.email &&
+          request.resource.data.stock is list && request.resource.data.stock.size() <= 10 &&
+          request.resource.data.office is list && request.resource.data.office.size() <= 10 &&
+          request.resource.data.stock.size() + request.resource.data.office.size() <= 10 &&
+          getAfter(pathFor('orders',request.resource.data.orderId)).data.lastEditId == id;
+        allow update: if managing() && changed(['status']) && resource.data.status == 'pendente' &&
+          request.resource.data.status == 'concluida' && getAfter(pathFor('orders',resource.data.orderId)).data.editPending == false;
       }
       match /orderBilling/{id} {
         allow get: if managing();
@@ -515,8 +550,8 @@ service cloud.firestore {
       }
       match /externalItems/{id} {
         function valid(d) {
-          return fields(d,['orderId','name','brand','qty','unitCost','date','supplierName','installments','paymentMethod','dueDate','billingPosted']) &&
-            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao'] && optionalDate(d.get('dueDate','')) && d.get('billingPosted',false) is bool && txt(d.get('supplierName',''),250) &&
+          return fields(d,['orderId','name','brand','qty','unitCost','date','supplierName','installments','paymentMethod','dueDate','billingPosted','cancelled']) &&
+            d.get('paymentMethod','boleto') in ['pix','dinheiro','transferencia','boleto','cartao','nao_informado'] && optionalDate(d.get('dueDate','')) && d.get('billingPosted',false) is bool && txt(d.get('supplierName',''),250) &&
             key(d.orderId) && label(d.name) && txt(d.brand,250) && num(d.qty,1000000) && d.qty > 0 &&
             num(d.unitCost,999999999) && date(d.date) && num(d.get('installments',1),12) && d.get('installments',1) > 0 &&
             (d.qty * d.unitCost == 0 || d.qty * d.unitCost >= d.get('installments',1));
@@ -529,6 +564,9 @@ service cloud.firestore {
         allow read: if commercial() || (allowed(['mecanico']) &&
           get(pathFor('orders',resource.data.orderId)).data.executor == request.auth.token.email);
         allow create: if created(request.resource.data) && valid(request.resource.data) && posting(request.resource.data);
+        allow update: if managing() && !resource.data.get('cancelled',false) && changed(['cancelled']) && request.resource.data.cancelled == true &&
+          getAfter(pathFor('orders',resource.data.orderId)).data.get('editPending',false) == true &&
+          getAfter(pathFor('orders',resource.data.orderId)).data.get('lastEditExternalId','') == id;
       }
       match /movements/{id} {
         function valid(d) {

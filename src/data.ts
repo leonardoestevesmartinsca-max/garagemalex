@@ -295,7 +295,7 @@ export async function complete(
   ]);
   const knownMovements = await list("movements", [where("orderId", "==", id)]);
   const partPayableRefs = new Map<string, ReturnType<typeof doc>[]>();
-  for (const part of knownExternalItems) {
+  for (const part of knownExternalItems.filter(part => !part.cancelled)) {
     const installments = part.installments || 1;
     partPayableRefs.set(
       part.id,
@@ -306,9 +306,9 @@ export async function complete(
   await runTransaction(db!, async (tx) => {
     const target = ref("orders", id),
       order = (await tx.get(target)).data();
-    if (!order || !isOpen(order.status) || date < order.date)
+    if (!order || !isOpen(order.status) || order.editPending || date < order.date)
       throw Error("Confira a situação da OS e a data da conclusão.");
-    const externalTotal = knownExternalItems.reduce(
+    const externalTotal = knownExternalItems.filter(part => !part.cancelled).reduce(
       (sum, part) => sum + part.qty * part.unitCost,
       0,
     );
@@ -338,7 +338,7 @@ export async function complete(
     });
     const workshop = order.executorName || order.location;
     for (const part of knownExternalItems) {
-      if (part.billingPosted) continue;
+      if (part.cancelled || part.billingPosted) continue;
       const total = part.qty * part.unitCost;
       const installments = part.installments || 1;
       const installmentBase = Math.floor(total / installments);
@@ -521,8 +521,10 @@ export async function openOrder(order: Record<string, any>, stock: StockPartLine
   const officeTotal = office.reduce((sum, line) => sum + line.qty * line.unitCost, 0);
   const payableTotal = order.labor + officeTotal;
   if (!Number.isSafeInteger(payableTotal) || !Number.isInteger(installments) || installments < 1 || installments > 12 ||
-      (payableTotal > 0 && payableTotal < installments) || !order.paymentMethod || !/^\d{4}-\d{2}-\d{2}$/.test(order.dueDate))
+      (payableTotal > 0 && payableTotal < installments) || (payableTotal > 0 && (!order.paymentMethod || !/^\d{4}-\d{2}-\d{2}$/.test(order.dueDate))))
     throw Error("Confira forma, parcelas e vencimento do pagamento.");
+  order.paymentMethod = order.paymentMethod || "nao_informado";
+  order.dueDate = order.dueDate || "";
   const target = doc(base("orders"));
   const counter = ref("counters", "orders");
   const stockRefs = stock.map(() => doc(base("movements")));
@@ -655,7 +657,7 @@ export async function reconcileOrderWarranties() {
 export async function reconcilePendingOrderBills() {
   if (!['admin','gerente'].includes(role)) return;
   for (const order of await list("orders", [where("billComponent", ">", "")]))
-    await postPendingOrderBills(order.id);
+    if (!order.editPending) await postPendingOrderBills(order.id);
 }
 export async function archiveOrder(id: string, reason: string) {
   if (role !== "admin" || !reason.trim()) throw Error("Informe o motivo da exclusão.");

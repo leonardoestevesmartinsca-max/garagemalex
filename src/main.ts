@@ -2,6 +2,7 @@ import "./style.css";
 import { reverse as reverseMove } from "./reversals";
 import { header as fleetHeader, parseFleet } from "./import";
 import * as db from "./data";
+import * as orderEditing from "./orderEditing";
 import { warrantyEntries } from "./warrantyEntries";
 import * as controls from "./inventoryControls";
 import { forms, routes, titles, writeRoles, type Field } from "./catalog";
@@ -115,6 +116,8 @@ function gate(state: string) {
       if (active) void load();
     }).catch((error) => console.warn("Migração de registros pendente:", error));
     if (["admin","gerente"].includes(db.role)) {
+      void orderEditing.resumePendingOrderEdits().then(() => { if (active) void load(); })
+        .catch((error) => console.warn("Correção de OS pendente:", error));
       void db.reconcilePendingOrderBills().then(() => { if (active) void load(); })
         .catch((error) => console.warn("Cobrança de OS pendente:", error));
       void db.reconcileOrderWarranties().then(() => { if (active) void load(); })
@@ -231,7 +234,7 @@ const deps: Record<string, string[]> = {
     "parts",
   ],
   orders: [
-    "purchases", "payments",
+    "purchases", "payments", "payables",
     "orders",
     "assets",
     "lots",
@@ -361,9 +364,9 @@ async function load() {
 
 function fieldHTML([key, title, type, options]: Field, value?: any) {
   let control = "";
-  if (type === "select" || type === "ref" || type === "optRef") {
+  if (["select", "optSelect", "ref", "optRef"].includes(type)) {
     const opts =
-      type === "select"
+      ["select", "optSelect"].includes(type)
         ? options!
             .split("|")
             .map((s) => [
@@ -384,7 +387,7 @@ function fieldHTML([key, title, type, options]: Field, value?: any) {
       '<select name="' +
       key +
       '" ' +
-      (type === "optRef" ? "" : "required") +
+      (["optRef", "optSelect"].includes(type) ? "" : "required") +
       '><option value="">Selecione</option>' +
       opts
         .map(
@@ -400,7 +403,7 @@ function fieldHTML([key, title, type, options]: Field, value?: any) {
         .join("") +
       "</select>";
   } else {
-    const numeric = ["money", "number", "positive", "km"].includes(type),
+    const numeric = ["money", "optionalMoney", "number", "positive", "km"].includes(type),
       date = ["date", "optionalDate"].includes(type);
     control =
       '<input name="' +
@@ -414,12 +417,12 @@ function fieldHTML([key, title, type, options]: Field, value?: any) {
             ? "email"
             : "text") +
       '" ' +
-      (!["optional", "optionalDate", "km"].includes(type) ? "required " : "") +
+      (!["optional", "optionalDate", "optionalMoney", "km"].includes(type) ? "required " : "") +
       (numeric
         ? ' min="' +
           (type === "positive" ? 1 : 0) +
           '" step="' +
-          (type === "money" ? ".01" : "1") +
+          (["money", "optionalMoney"].includes(type) ? ".01" : "1") +
           '" '
         : "") +
       (type === "plate"
@@ -499,7 +502,7 @@ function modal(
       for (const [key, , type] of fields) {
         const s = String(raw.get(key) || "").trim();
         values[key] =
-          type === "money"
+          ["money", "optionalMoney"].includes(type)
             ? Math.round(Number(s) * 100)
             : ["km", "number", "positive"].includes(type)
               ? s === ""
@@ -524,50 +527,44 @@ function modal(
   d.showModal();
   return d;
 }
-async function orderDialog(defaults: Record<string, any>) {
-  const mechanics = await db.mechanics();
-  cache.mechanics = mechanics.map(m => ({...m, name: m.name || m.email?.split("@")[0] || m.id}));
-  const dialog = modal("Nova ordem de serviço", [...forms.orders,
-    ["account", "Conta do mecânico (opcional)", "optRef", "mechanics"],
-    ["paymentMethod", "Forma de pagamento", "select", "pix|dinheiro|transferencia|boleto|cartao"],
-    ["installments", "Parcelas (1 para à vista, até 12)", "positive"],
-    ["dueDate", "Vencimento / primeira parcela", "date"],
-  ], async values => {
-    const {account, ...order} = values;
-    const stock: {lotId: string; qty: number}[] = [];
-    const office: {name: string; qty: number; unitCost: number}[] = [];
-    for (const row of dialog.querySelectorAll<HTMLElement>(".os-part-row")) {
-      const qty = Number(row.querySelector<HTMLInputElement>(".part-qty")!.value);
-      if (!Number.isSafeInteger(qty) || qty < 1) throw Error("Informe a quantidade de cada peça.");
-      if (row.dataset.source === "estoque") {
-        const lotId = row.querySelector<HTMLSelectElement>(".part-lot")!.value;
-        if (!lotId || stock.some(p => p.lotId === lotId)) throw Error("Selecione peças diferentes do estoque em cada linha.");
-        stock.push({lotId, qty});
-      } else {
-        const name = row.querySelector<HTMLInputElement>(".part-name")!.value.trim();
-        const unitCost = Math.round(Number(row.querySelector<HTMLInputElement>(".part-price")!.value) * 100);
-        if (!name || !Number.isSafeInteger(unitCost) || unitCost < 1) throw Error("Informe o nome e o valor de cada peça da oficina.");
-        office.push({name, qty, unitCost});
-      }
+type EditorStockLine = {lotId: string; qty: number};
+type EditorOfficeLine = {name: string; qty: number; unitCost: number};
+function readOrderParts(dialog: HTMLDialogElement): {stock: EditorStockLine[]; office: EditorOfficeLine[]} {
+  const stock: EditorStockLine[] = [], office: EditorOfficeLine[] = [];
+  for (const row of dialog.querySelectorAll<HTMLElement>(".os-part-row")) {
+    const qty = Number(row.querySelector<HTMLInputElement>(".part-qty")!.value);
+    if (!Number.isSafeInteger(qty) || qty < 1) throw Error("Informe a quantidade de cada peça.");
+    if (row.dataset.source === "estoque") {
+      const lotId = row.querySelector<HTMLSelectElement>(".part-lot")!.value;
+      if (!lotId || stock.some(p => p.lotId === lotId)) throw Error("Selecione peças diferentes do estoque em cada linha.");
+      stock.push({lotId, qty});
+    } else {
+      const name = row.querySelector<HTMLInputElement>(".part-name")!.value.trim();
+      const unitCost = Math.round(Number(row.querySelector<HTMLInputElement>(".part-price")!.value) * 100);
+      if (!name || !Number.isSafeInteger(unitCost) || unitCost < 1) throw Error("Informe o nome e o valor de cada peça da oficina.");
+      office.push({name, qty, unitCost});
     }
-    const executor = order.mode === "interna" ? item("mechanics", account)?.email || "" : "";
-    const result = await db.openOrder({...order, executor, materials: 0, lastMove: "", completedDate: "",
-      status: order.scheduledDate ? "agendada" : "aberta"}, stock, office);
-    if (result.billingPending) alert("OS " + String(result.sequence).padStart(4, "0") + " salva. O registro das peças ou cobranças pendentes será retomado no próximo acesso de um administrador ou gerente.");
-  }, {installments: 1, dueDate: today(), ...defaults});
+  }
+  return {stock, office};
+}
+function addOrderPartsEditor(dialog: HTMLDialogElement, initial: {stock: EditorStockLine[]; office: EditorOfficeLine[]} = {stock: [], office: []}) {
   const editor = document.createElement("fieldset");
   editor.className = "os-parts";
   editor.innerHTML = '<legend>Peças usadas nesta OS</legend><div class="os-part-list"></div><div class="os-part-add"><button type="button" data-add="estoque">+ Peça do estoque</button><button type="button" data-add="oficina">+ Peça da oficina</button></div><small>Adicione até 10 peças. Cada linha tem sua própria quantidade.</small>';
   dialog.querySelector(".fields")!.append(editor);
   const list = editor.querySelector<HTMLElement>(".os-part-list")!;
   const lotOptions = rows("lots")
-    .filter(lot => lot.balance > (lot.reserved || 0))
+    .filter(lot => lot.balance > (lot.reserved || 0) || initial.stock.some(line => line.lotId === lot.id))
     .map(lot => '<option value="' + e(lot.id) + '">' + e(label("parts", lot.partId)) + ' · saldo ' + e(lot.balance - (lot.reserved || 0)) + '</option>')
     .join("");
   editor.querySelectorAll<HTMLButtonElement>("[data-add]").forEach(button => {
     button.onclick = () => {
       const source = button.dataset.add!;
       if (list.children.length >= 10) { dialog.querySelector(".error")!.textContent = "Limite de 10 peças por OS."; return; }
+      addLine(source);
+    };
+  });
+  function addLine(source: string, value: Record<string, any> = {}) {
       const row = document.createElement("div");
       row.className = "os-part-row";
       row.dataset.source = source;
@@ -576,9 +573,64 @@ async function orderDialog(defaults: Record<string, any>) {
         : '<strong>Peça da oficina</strong><label>Nome da peça<input class="part-name" type="text" maxlength="40" required></label><label>Quantidade<input class="part-qty" type="number" min="1" step="1" required></label><label>Valor unitário (R$)<input class="part-price" type="number" min="0.01" step="0.01" required></label><button type="button" class="link remove-part">Remover</button>';
       row.querySelector<HTMLButtonElement>(".remove-part")!.onclick = () => row.remove();
       list.append(row);
+      if (source === "estoque") {
+        row.querySelector<HTMLSelectElement>(".part-lot")!.value = value.lotId || "";
+      } else {
+        row.querySelector<HTMLInputElement>(".part-name")!.value = value.name || "";
+        row.querySelector<HTMLInputElement>(".part-price")!.value = value.unitCost ? String(value.unitCost / 100) : "";
+      }
+      row.querySelector<HTMLInputElement>(".part-qty")!.value = value.qty ? String(value.qty) : "";
       dialog.querySelector(".error")!.textContent = "";
-    };
-  });
+  }
+  initial.stock.forEach(line => addLine("estoque", line));
+  initial.office.forEach(line => addLine("oficina", line));
+}
+async function orderDialog(defaults: Record<string, any>) {
+  const mechanics = await db.mechanics();
+  cache.mechanics = mechanics.map(m => ({...m, name: m.name || m.email?.split("@")[0] || m.id}));
+  const dialog = modal("Nova ordem de serviço", [...forms.orders.map(f => f[0] === "labor" ? [f[0], "Mão de obra / serviços (R$) — opcional", "optionalMoney"] as Field : f),
+    ["account", "Conta do mecânico (opcional)", "optRef", "mechanics"],
+    ["paymentMethod", "Forma de pagamento (opcional sem valor)", "optSelect", "pix|dinheiro|transferencia|boleto|cartao"],
+    ["installments", "Parcelas (1 para à vista, até 12)", "positive"],
+    ["dueDate", "Vencimento / primeira parcela (opcional sem valor)", "optionalDate"],
+  ], async values => {
+    const {account, ...order} = values;
+    const {stock, office} = readOrderParts(dialog);
+    const executor = order.mode === "interna" ? item("mechanics", account)?.email || "" : "";
+    const result = await db.openOrder({...order, executor, materials: 0, lastMove: "", completedDate: "",
+      status: order.scheduledDate ? "agendada" : "aberta"}, stock, office);
+    if (result.billingPending) alert("OS " + String(result.sequence).padStart(4, "0") + " salva. O registro das peças ou cobranças pendentes será retomado no próximo acesso de um administrador ou gerente.");
+  }, {installments: 1, paymentMethod: "", dueDate: "", ...defaults});
+  addOrderPartsEditor(dialog);
+}
+async function editOrderDialog(order: Row) {
+  const mechanics = await db.mechanics();
+  cache.mechanics = mechanics.map(m => ({...m, name: m.name || m.email?.split("@")[0] || m.id}));
+  const quantities = new Map<string, number>();
+  rows("movements").filter(m => m.orderId === order.id && m.kind === "consumo")
+    .forEach(m => quantities.set(m.lotId, (quantities.get(m.lotId) || 0) + m.qty - (m.reversed || 0)));
+  const initial = {
+    stock: [...quantities].filter(([,qty]) => qty > 0).map(([lotId,qty]) => ({lotId,qty})),
+    office: rows("externalItems").filter(p => p.orderId === order.id)
+      .map(p => ({name:p.name,qty:p.qty,unitCost:p.unitCost})),
+  };
+  const fields: Field[] = [...forms.orders.map(f => f[0] === "labor" ? [f[0], "Mão de obra / serviços (R$) — opcional", "optionalMoney"] as Field : f),
+    ["account", "Conta do mecânico (opcional)", "optRef", "mechanics"],
+    ["paymentMethod", "Forma de pagamento (opcional sem valor)", "optSelect", "pix|dinheiro|transferencia|boleto|cartao"],
+    ["installments", "Parcelas (1 para à vista, até 12)", "positive"],
+    ["dueDate", "Vencimento / primeira parcela (opcional sem valor)", "optionalDate"],
+    ["editReason", "Motivo da correção", "text"],
+  ];
+  const defaults = {...order, labor: order.labor / 100, installments: order.installments || 1,
+    paymentMethod: order.paymentMethod === "nao_informado" ? "" : order.paymentMethod || "", dueDate: order.dueDate || "",
+    account: cache.mechanics.find(m => m.email === order.executor)?.id || ""};
+  const dialog = modal("Editar " + label("orders",order.id),fields, async values => {
+    const {account, editReason, ...details} = values;
+    const {stock, office} = readOrderParts(dialog);
+    const executor = details.mode === "interna" ? item("mechanics", account)?.email || order.executor || "" : "";
+    await orderEditing.editOpenOrder(order.id,{...details,executor},stock,office,editReason);
+  },defaults);
+  addOrderPartsEditor(dialog,initial);
 }
 function add(k: string, defaults: Record<string, any> = {}) {
   if (k === "orders") {
@@ -863,6 +915,11 @@ function action(act: string, id: string) {
         await db.edit("assets", id, v);
       },
     );
+    return;
+  }
+  if (act === "editOS") {
+    const order = item("orders", id);
+    if (order) void editOrderDialog(order).catch(x => alert(err(x)));
     return;
   }
   if (act === "newOS") {
@@ -1471,6 +1528,10 @@ function grid() {
     }
     if (page === "orders") {
       if (db.role === "admin") buttons.push(button("deleteOrder",r.id,"Excluir erro"),button("cancelOrder",r.id,"Cancelar"));
+      if (["admin","gerente"].includes(db.role) && isOpen(r.status) && !r.editPending &&
+          !rows("payables").some(b => b.orderId === r.id && b.paid) &&
+          !rows("payments").some(p => p.orderId === r.id))
+        buttons.push(button("editOS",r.id,"Editar OS"));
       cells.push(
         e(display(r.status)),
         money(r.materials),
@@ -1478,7 +1539,7 @@ function grid() {
       );
       if (
         ["admin", "gerente", "mecanico"].includes(db.role) &&
-        isOpen(r.status)
+        isOpen(r.status) && !r.editPending
       )
         buttons.push(
           button("external", r.id, "Peça da oficina"),
@@ -2093,7 +2154,7 @@ function purchaseDialog() {
           .value.trim();
         return [
           k,
-          type === "money"
+          ["money", "optionalMoney"].includes(type)
             ? Math.round(Number(s) * 100)
             : type === "positive"
               ? Number(s)
